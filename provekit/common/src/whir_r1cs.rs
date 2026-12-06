@@ -2,16 +2,12 @@
 use whir::transcript::Interaction;
 use {
     crate::{utils::serde_hex, FieldElement},
-    serde::{Deserialize, Serialize},
-    whir::{
-        algebra::embedding::Identity,
-        protocols::{whir::Config as GenericWhirConfig, whir_zk::Config as GenericWhirZkConfig},
-        transcript,
-    },
+    serde::{Deserialize, Deserializer, Serialize},
+    whir::{algebra::embedding::Identity, transcript, ProtocolConfig},
 };
 
-pub type WhirConfig = GenericWhirConfig<Identity<FieldElement>>;
-pub type WhirZkConfig = GenericWhirZkConfig<FieldElement>;
+pub type WhirConfig = ProtocolConfig<Identity<FieldElement>>;
+pub type WhirZkConfig = ProtocolConfig<Identity<FieldElement>>;
 
 /// Type alias for the whir domain separator used in provekit's outer protocol.
 pub type WhirDomainSeparator = transcript::DomainSeparator<'static, ()>;
@@ -31,8 +27,16 @@ pub struct WhirR1CSScheme {
     pub num_challenges:    usize,
     pub challenge_offsets: Vec<usize>,
     pub has_public_inputs: bool,
+    #[serde(deserialize_with = "deserialize_whir_witness")]
     pub whir_witness:      WhirZkConfig,
     pub r1cs_hash:         [u8; 32],
+}
+
+fn deserialize_whir_witness<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WhirZkConfig, D::Error> {
+    crate::register_ntt();
+    WhirZkConfig::deserialize(deserializer)
 }
 
 impl WhirR1CSScheme {

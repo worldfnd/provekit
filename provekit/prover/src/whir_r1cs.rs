@@ -20,12 +20,12 @@ use {
         FieldElement, PrefixCovector, PublicInputs, TranscriptSponge, WhirR1CSProof,
         WhirR1CSScheme, R1CS,
     },
-    std::borrow::Cow,
     tracing::instrument,
     whir::{
-        algebra::{dot, linear_form::LinearForm},
-        protocols::whir_zk::Witness as WhirZkWitness,
+        algebra::{dot, embedding::Identity, linear_form::LinearForm},
+        buffer::Buffer,
         transcript::{ProverState, VerifierMessage},
+        CommittedWitness,
     },
 };
 
@@ -35,7 +35,7 @@ pub struct BlindingState {
 }
 
 pub struct WhirR1CSCommitment {
-    pub witness:    WhirZkWitness<FieldElement>,
+    pub witness:    CommittedWitness<Identity<FieldElement>>,
     pub polynomial: Vec<FieldElement>,
     pub blinding:   Option<BlindingState>,
 }
@@ -89,8 +89,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
             "R1CS constraints exceed scheme capacity"
         );
 
-        let num_vars = self.whir_witness.num_witness_variables();
-        let target_len = 1usize << num_vars;
+        let target_len = self.whir_witness.params().size;
 
         let mut padded_witness = pad_to_power_of_two(witness);
         if padded_witness.len() < target_len {
@@ -113,7 +112,9 @@ impl WhirR1CSProver for WhirR1CSScheme {
             None
         };
 
-        let zk_witness = self.whir_witness.commit(merlin, &[&padded_witness]);
+        let zk_witness = self
+            .whir_witness
+            .commit(merlin, Buffer::from(padded_witness.clone()));
 
         Ok(WhirR1CSCommitment {
             witness: zk_witness,
@@ -183,18 +184,17 @@ impl WhirR1CSProver for WhirR1CSScheme {
             let blinding_covector =
                 OffsetCovector::new(blinding_weights, blinding_offset, domain_size);
 
-            let mut boxed_weights: Vec<Box<dyn LinearForm<FieldElement>>> = weights
-                .into_iter()
-                .map(|w| Box::new(w) as Box<dyn LinearForm<FieldElement>>)
+            let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
+                .iter()
+                .map(|w| w as &dyn LinearForm<FieldElement>)
                 .collect();
-            boxed_weights.push(Box::new(blinding_covector));
+            weight_refs.push(&blinding_covector);
 
             let _ = self.whir_witness.prove(
                 &mut merlin,
-                vec![Cow::Borrowed(commitment.polynomial.as_slice())],
                 commitment.witness,
-                boxed_weights,
-                Cow::Borrowed(&evaluations),
+                &weight_refs,
+                &evaluations,
             );
         } else {
             // Dual commitment path
@@ -260,50 +260,38 @@ impl WhirR1CSProver for WhirR1CSScheme {
                 let blinding_covector =
                     OffsetCovector::new(blinding_weights, blinding_offset, domain_size);
 
-                let mut boxed_weights: Vec<Box<dyn LinearForm<FieldElement>>> = weights
-                    .into_iter()
-                    .map(|w| Box::new(w) as Box<dyn LinearForm<FieldElement>>)
+                let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
+                    .iter()
+                    .map(|w| w as &dyn LinearForm<FieldElement>)
                     .collect();
-                boxed_weights.push(Box::new(blinding_covector));
+                weight_refs.push(&blinding_covector);
 
-                let _ = self.whir_witness.prove(
-                    &mut merlin,
-                    vec![Cow::Borrowed(p1.as_slice())],
-                    w1,
-                    boxed_weights,
-                    Cow::Borrowed(&evaluations),
-                );
+                let _ = self
+                    .whir_witness
+                    .prove(&mut merlin, w1, &weight_refs, &evaluations);
             }
             drop(p1);
 
-            let WhirR1CSCommitment {
-                witness: w2,
-                polynomial: p2,
-                ..
-            } = c2;
+            let WhirR1CSCommitment { witness: w2, .. } = c2;
             {
                 let weights = build_prefix_covectors(self.m, alphas_2);
                 let mut evaluations: Vec<FieldElement> = evals_2;
 
-                let mut boxed_weights: Vec<Box<dyn LinearForm<FieldElement>>> = weights
-                    .into_iter()
-                    .map(|w| Box::new(w) as Box<dyn LinearForm<FieldElement>>)
+                let challenge_weight = challenge_eval
+                    .map(|_| make_challenge_weight(x, &self.challenge_offsets, self.m));
+                let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
+                    .iter()
+                    .map(|w| w as &dyn LinearForm<FieldElement>)
                     .collect();
 
-                if let Some(ce) = challenge_eval {
-                    let challenge_weight =
-                        make_challenge_weight(x, &self.challenge_offsets, self.m);
-                    boxed_weights.push(Box::new(challenge_weight));
+                if let (Some(ce), Some(cw)) = (challenge_eval, challenge_weight.as_ref()) {
+                    weight_refs.push(cw);
                     evaluations.push(ce);
                 }
 
-                let _ = self.whir_witness.prove(
-                    &mut merlin,
-                    vec![Cow::Borrowed(p2.as_slice())],
-                    w2,
-                    boxed_weights,
-                    Cow::Borrowed(&evaluations),
-                );
+                let _ = self
+                    .whir_witness
+                    .prove(&mut merlin, w2, &weight_refs, &evaluations);
             }
         }
 
