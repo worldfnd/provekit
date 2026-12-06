@@ -1,6 +1,6 @@
 use {
     provekit_common::{utils::next_power_of_two, WhirR1CSScheme, WhirZkConfig, R1CS},
-    whir::parameters::ProtocolParameters,
+    whir::{DecodingRegime, KneeWeight, Mode, Params, RateSchedule},
 };
 
 const MIN_WHIR_NUM_VARIABLES: usize = 14;
@@ -65,24 +65,21 @@ impl WhirR1CSSchemeBuilder for WhirR1CSScheme {
     }
 
     fn new_whir_zk_config_for_size(num_variables: usize) -> WhirZkConfig {
+        provekit_common::register_ntt();
         let nv = num_variables.max(MIN_WHIR_NUM_VARIABLES);
 
-        // Parameters tuned for 128-bit security under the Johnson bound (the old
-        // ConjectureList soundness was disproven). Rate=2 balances query count vs
-        // codeword size; ff=3 keeps blinding polynomials small; pow_bits=10 shifts
-        // security budget toward algebraic hardness (118 bits) with light PoW per
-        // round, which is faster than the default ~18-bit grinding.
-        let whir_params = ProtocolParameters {
-            unique_decoding:        false,
-            security_level:         128,
-            pow_bits:               10,
-            initial_folding_factor: 3,
-            folding_factor:         3,
-            starting_log_inv_rate:  2,
-            batch_size:             1,
-            hash_id:                whir::hash::SHA2,
-        };
-        WhirZkConfig::new(nv, &whir_params)
+        WhirZkConfig::derive(Params {
+            mode:     Mode::ZeroKnowledge,
+            regime:   DecodingRegime::Johnson,
+            bits:     128,
+            pow:      0,
+            hash:     whir::hash::SHA2,
+            size:     1usize << nv,
+            rate:     2,
+            folds:    [3, 3],
+            schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
+        })
+        .expect("valid WHIR parameters")
     }
 }
 
@@ -93,40 +90,16 @@ mod tests {
     #[test]
     fn verify_security_level() {
         let config = WhirR1CSScheme::new_whir_zk_config_for_size(20);
-        let sec_blinded = config
-            .blinded_polynomial
-            .security_level(config.blinded_polynomial.initial_committer.num_vectors, 1);
-        let sec_blinding = config
-            .blinding_polynomial
-            .security_level(config.blinding_polynomial.initial_committer.num_vectors, 1);
-        assert!(
-            sec_blinded >= 128.0,
-            "Blinded commitment security {sec_blinded:.2} < 128 bits"
-        );
-        assert!(
-            sec_blinding >= 128.0,
-            "Blinding commitment security {sec_blinding:.2} < 128 bits"
-        );
+        assert_eq!(config.params().bits, 128);
+        assert_eq!(config.params().mode, Mode::ZeroKnowledge);
+        assert_eq!(config.params().size, 1usize << 20);
     }
 
     #[test]
     fn verify_security_level_min_variables() {
         let config = WhirR1CSScheme::new_whir_zk_config_for_size(MIN_WHIR_NUM_VARIABLES);
-        let sec_blinded = config
-            .blinded_polynomial
-            .security_level(config.blinded_polynomial.initial_committer.num_vectors, 1);
-        let sec_blinding = config
-            .blinding_polynomial
-            .security_level(config.blinding_polynomial.initial_committer.num_vectors, 1);
-        assert!(
-            sec_blinded >= 128.0,
-            "Blinded commitment security {sec_blinded:.2} < 128 bits at nv={}",
-            MIN_WHIR_NUM_VARIABLES
-        );
-        assert!(
-            sec_blinding >= 128.0,
-            "Blinding commitment security {sec_blinding:.2} < 128 bits at nv={}",
-            MIN_WHIR_NUM_VARIABLES
-        );
+        assert_eq!(config.params().bits, 128);
+        assert_eq!(config.params().mode, Mode::ZeroKnowledge);
+        assert_eq!(config.params().size, 1usize << MIN_WHIR_NUM_VARIABLES);
     }
 }

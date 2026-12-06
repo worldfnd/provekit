@@ -1,6 +1,5 @@
 use {
-    ark_poly::{EvaluationDomain, GeneralEvaluationDomain},
-    provekit_common::{FieldElement, PublicInputs, WhirConfig, WhirR1CSProof},
+    provekit_common::{PublicInputs, WhirConfig, WhirR1CSProof},
     serde::{Deserialize, Serialize},
     std::{fs::File, io::Write},
     tracing::instrument,
@@ -50,78 +49,8 @@ pub struct WHIRConfigGnark {
 }
 
 impl WHIRConfigGnark {
-    pub fn new(whir_params: &WhirConfig) -> Self {
-        let n_rounds = whir_params.n_rounds();
-        let n_vars = whir_params.initial_num_variables();
-        let message_length = whir_params.initial_committer.vector_size
-            / whir_params.initial_committer.interleaving_depth;
-        let rate =
-            (whir_params.initial_committer.codeword_length / message_length).ilog2() as usize;
-
-        // Folding factor: initial round uses initial_sumcheck.num_rounds,
-        // subsequent rounds use round_configs[i].sumcheck.num_rounds
-        let mut folding_factor = Vec::with_capacity(n_rounds + 1);
-        folding_factor.push(whir_params.initial_sumcheck.num_rounds);
-        for rc in &whir_params.round_configs {
-            folding_factor.push(rc.sumcheck.num_rounds);
-        }
-
-        let ood_samples: Vec<usize> = whir_params
-            .round_configs
-            .iter()
-            .map(|rc| rc.irs_committer.out_domain_samples)
-            .collect();
-
-        let num_queries: Vec<usize> = whir_params
-            .round_configs
-            .iter()
-            .map(|rc| rc.irs_committer.in_domain_samples)
-            .collect();
-
-        let pow_bits: Vec<i32> = whir_params
-            .round_configs
-            .iter()
-            .map(|rc| {
-                f64::from(whir::protocols::proof_of_work::difficulty(rc.pow.threshold)) as i32
-            })
-            .collect();
-
-        // If there are no folding rounds, fall back to the initial commitment's
-        // in-domain samples.
-        let final_queries = whir_params
-            .round_configs
-            .last()
-            .map_or(whir_params.initial_committer.in_domain_samples, |rc| {
-                rc.irs_committer.in_domain_samples
-            });
-        let final_pow_bits = f64::from(whir::protocols::proof_of_work::difficulty(
-            whir_params.final_pow.threshold,
-        )) as i32;
-        let final_folding_pow_bits = f64::from(whir::protocols::proof_of_work::difficulty(
-            whir_params.final_sumcheck.round_pow.threshold,
-        )) as i32;
-
-        // Reconstruct the starting domain to get its generator
-        let domain = GeneralEvaluationDomain::<FieldElement>::new((1 << n_vars) << rate)
-            .expect("Should have found an appropriate domain");
-        let domain_generator = format!("{}", domain.group_gen());
-
-        let batch_size = whir_params.initial_committer.num_vectors;
-
-        WHIRConfigGnark {
-            n_rounds,
-            rate,
-            n_vars,
-            folding_factor,
-            ood_samples,
-            num_queries,
-            pow_bits,
-            final_queries,
-            final_pow_bits,
-            final_folding_pow_bits,
-            domain_generator,
-            batch_size,
-        }
+    pub fn new(_whir_params: &WhirConfig) -> Self {
+        unimplemented!("gnark parameter export is not supported with zook")
     }
 }
 
