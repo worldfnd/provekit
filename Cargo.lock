@@ -147,15 +147,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
-name = "approx"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "arbitrary"
 version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3974,7 +3965,6 @@ dependencies = [
  "postcard",
  "provekit-spongefish",
  "provekit-spongefish-pow",
- "provekit-whir",
  "provekit_acir",
  "provekit_noirc_abi",
  "rayon",
@@ -3984,6 +3974,7 @@ dependencies = [
  "sha2 0.10.9",
  "sha3",
  "tracing",
+ "whir",
  "xz2",
  "zerocopy",
  "zstd",
@@ -4010,10 +4001,10 @@ version = "1.0.3"
 dependencies = [
  "ark-poly",
  "provekit-common",
- "provekit-whir",
  "serde",
  "serde_json",
  "tracing",
+ "whir",
 ]
 
 [[package]]
@@ -4025,7 +4016,6 @@ dependencies = [
  "ark-std 0.6.0",
  "postcard",
  "provekit-common",
- "provekit-whir",
  "provekit_acir",
  "provekit_bn254_blackbox_solver",
  "provekit_nargo",
@@ -4033,6 +4023,7 @@ dependencies = [
  "provekit_noirc_abi",
  "rayon",
  "tracing",
+ "whir",
 ]
 
 [[package]]
@@ -4045,13 +4036,13 @@ dependencies = [
  "ark-std 0.6.0",
  "postcard",
  "provekit-common",
- "provekit-whir",
  "provekit_acir",
  "provekit_noirc_abi",
  "provekit_noirc_artifacts",
  "serde",
  "serde_json",
  "tracing",
+ "whir",
 ]
 
 [[package]]
@@ -4093,9 +4084,9 @@ dependencies = [
  "anyhow",
  "ark-std 0.6.0",
  "provekit-common",
- "provekit-whir",
  "rayon",
  "tracing",
+ "whir",
 ]
 
 [[package]]
@@ -4121,39 +4112,6 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
-]
-
-[[package]]
-name = "provekit-whir"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e79f9438fb42671b8437826b5d03233b0584154a300e648de38b0dae6725db6b"
-dependencies = [
- "approx",
- "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
- "ark-std 0.6.0",
- "arrayvec",
- "blake3",
- "ciborium",
- "clap",
- "const-oid 0.9.6",
- "derive-where",
- "digest 0.10.7",
- "hex",
- "hex-literal",
- "itertools 0.14.0",
- "ordered-float",
- "provekit-spongefish",
- "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sha3",
- "static_assertions",
- "tracing",
- "zerocopy",
- "zeroize",
 ]
 
 [[package]]
@@ -6901,6 +6859,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f31141ce3fc3e300ae89b78c0dd67f9708061d1d2eda54b8209346fd6be9a92c"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "whir"
+version = "0.1.0"
+source = "git+https://github.com/worldfnd/whir.git?rev=72fc4abfcdb07e2814eef867b249959f8f994f13#72fc4abfcdb07e2814eef867b249959f8f994f13"
+dependencies = [
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "ark-std 0.6.0",
+ "arrayvec",
+ "blake3",
+ "ciborium",
+ "clap",
+ "const-oid 0.9.6",
+ "derive-where",
+ "digest 0.10.7",
+ "hex",
+ "hex-literal",
+ "ordered-float",
+ "provekit-spongefish",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sha3",
+ "static_assertions",
+ "thiserror 2.0.18",
+ "tracing",
+ "zerocopy",
+ "zeroize",
 ]
 
 [[package]]

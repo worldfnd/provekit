@@ -9,10 +9,10 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const XZ_MAGIC: [u8; 6] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00];
 
 const PROVER_FORMAT: [u8; 8] = *b"PrvKitPr";
-const PROVER_VERSION: (u16, u16) = (1, 1);
+const PROVER_VERSION: (u16, u16) = (2, 0);
 
 const VERIFIER_FORMAT: [u8; 8] = *b"PrvKitVr";
-const VERIFIER_VERSION: (u16, u16) = (1, 2);
+const VERIFIER_VERSION: (u16, u16) = (2, 0);
 
 pub(crate) fn parse_binary_header<'a>(
     data: &'a [u8],
