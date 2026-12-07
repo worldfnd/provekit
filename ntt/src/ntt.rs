@@ -1,7 +1,10 @@
+#[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
+use crate::ark_interleaved::ntt_nr_ark;
 #[cfg(target_arch = "wasm32")]
 use crate::b51_interleaved::ntt_nr_b51;
+#[cfg(target_arch = "aarch64")]
+use crate::b64_interleaved::ntt_nr_b64;
 use {
-    crate::ark_interleaved::ntt_nr_ark,
     ark_bn254::Fr,
     ark_ff::{FftField, Field},
     rayon::{
@@ -110,8 +113,13 @@ static ENGINE: LazyLock<RwLock<NTTEngine>> = LazyLock::new(|| RwLock::new(NTTEng
 /// # Arguments
 /// * `values` - A mutable reference to an NTT container holding the
 ///   coefficients to be transformed.
+///
+/// Uses the assembly butterflies on aarch64, the b51 kernel on wasm and
+/// arkworks elsewhere.
 pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_arch = "aarch64")]
+    ntt_nr_b64(values, codeword_size, num_groups);
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
     ntt_nr_ark(values, codeword_size, num_groups);
     #[cfg(target_arch = "wasm32")]
     ntt_nr_b51(values, codeword_size, num_groups);
