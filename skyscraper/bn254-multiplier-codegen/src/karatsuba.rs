@@ -19,9 +19,10 @@ pub const MUL: Setup = |alloc, asm| {
     let a = alloc.fresh_array();
     let b = alloc.fresh_array();
     let table = alloc.fresh();
+    let mut p = lazy_constant(&table, P_LIMB);
     let t = widening_karatsuba(alloc, asm, &a, &b);
     let s = fold_balanced(alloc, asm, t, &table);
-    let (out, _p) = finish(alloc, asm, s, &table);
+    let out = finish(alloc, asm, s, &mut p, &table);
     (
         vec![
             FreshVariable::new("a", &a),
@@ -232,22 +233,34 @@ fn add_five(
     out
 }
 
+/// The four-limb constant of `REDUCTION_TABLE` at `first`, loaded at its
+/// first use.
+pub(crate) fn lazy_constant(
+    table: &Reg<*const ReductionTable>,
+    first: usize,
+) -> Lazy<'_, [Reg<u64>; 4]> {
+    Lazy::thunk(Box::new(move |alloc, asm| {
+        let (c0, c1) = ldp(alloc, asm, &table.get(first));
+        let (c2, c3) = ldp(alloc, asm, &table.get(first + 2));
+        [c0, c1, c2, c3]
+    }))
+}
+
 /// The final step on the fold `s`: `m = mu0 * s0`, then `(s + m*p) / 2^64`
-/// without `low(m * p[0])` (see [`cancel_split`]). Also returns `p`, loaded
-/// from the table.
+/// without `low(m * p[0])` (see [`cancel_split`]).
+///
+/// `p` is loaded here unless an earlier use already loaded it.
 pub(crate) fn finish(
     alloc: &mut FreshAllocator,
     asm: &mut Assembler,
     s: [Reg<u64>; 5],
+    p: &mut Lazy<'_, [Reg<u64>; 4]>,
     table: &Reg<*const ReductionTable>,
-) -> ([Reg<u64>; 4], [Reg<u64>; 4]) {
+) -> [Reg<u64>; 4] {
     let mu = ldr(alloc, asm, &table.get(MU0_LIMB));
     let m = hla::mul(alloc, asm, &mu, &s[0]);
-    let (p0, p1) = ldp(alloc, asm, &table.get(P_LIMB));
-    let (p2, p3) = ldp(alloc, asm, &table.get(P_LIMB + 2));
-    let p = [p0, p1, p2, p3];
-    let out = cancel_split(alloc, asm, s, &p, &m);
-    (out, p)
+    let p = p.as_(alloc, asm);
+    cancel_split(alloc, asm, s, p, &m)
 }
 
 /// Computes `(s + m*p) / 2^64` truncated to four limbs for the Montgomery `m`

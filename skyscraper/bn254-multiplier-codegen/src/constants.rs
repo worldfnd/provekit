@@ -1,7 +1,8 @@
 // -- [Scalar CONSTANTS] -- //
 
 pub use bn254_multiplier_constants::{
-    I1_LIMB, I2_LIMB, I3_LIMB, MU0_LIMB, P_LIMB, U64_2P, U64_I1, U64_I2, U64_I3, U64_MU0, U64_P,
+    I1_LIMB, I2_LIMB, I3_LIMB, MU0_LIMB, P_LIMB, TWO_P_LIMB, U64_2P, U64_I1, U64_I2, U64_I3,
+    U64_MU0, U64_P,
 };
 
 // -- [FP SIMD CONSTANTS] -- //

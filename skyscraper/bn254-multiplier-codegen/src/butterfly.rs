@@ -9,7 +9,10 @@
 //! branch-free and part of the same kernel.
 
 use {
-    crate::{karatsuba, schoolbook},
+    crate::{
+        constants::{P_LIMB, TWO_P_LIMB},
+        karatsuba, schoolbook,
+    },
     bn254_multiplier_constants::ReductionTable,
     hla::{builder::Setup, *},
     std::{array, slice},
@@ -18,7 +21,9 @@ use {
 /// NTT butterfly `(even + omega*odd, even - omega*odd) mod p`. Inputs: `even`
 /// and `odd` in [0, 2p), `omega` canonical. Outputs in [0, 2p).
 pub const BUTTERFLY: Setup = |alloc, asm| {
-    let (inputs, sum, difference, _p) = butterfly(alloc, asm);
+    let table = alloc.fresh();
+    let mut p = karatsuba::lazy_constant(&table, P_LIMB);
+    let (inputs, sum, difference) = butterfly(alloc, asm, &table, &mut p);
     let out: Vec<_> = sum.into_iter().chain(difference).collect();
     (inputs, FreshVariable::new("out", &out))
 };
@@ -26,42 +31,38 @@ pub const BUTTERFLY: Setup = |alloc, asm| {
 /// NTT butterfly for the last layer. Inputs as [`BUTTERFLY`]: `even` and `odd`
 /// in [0, 2p), `omega` canonical. Outputs canonical, in [0, p).
 pub const BUTTERFLY_CANONICAL: Setup = |alloc, asm| {
-    let (inputs, sum, difference, p) = butterfly(alloc, asm);
+    let table = alloc.fresh();
+    let mut p = karatsuba::lazy_constant(&table, P_LIMB);
+    let (inputs, sum, difference) = butterfly(alloc, asm, &table, &mut p);
+    let p = p.into_(alloc, asm);
     let sum = sub_if_at_least(alloc, asm, &sum, &p);
     let difference = sub_if_at_least(alloc, asm, &difference, &p);
     let out: Vec<_> = sum.into_iter().chain(difference).collect();
     (inputs, FreshVariable::new("out", &out))
 };
 
-/// The butterfly with both outputs below 2p
-#[allow(clippy::type_complexity)]
+/// The butterfly with both outputs below 2p. `table` is its last input.
 fn butterfly(
     alloc: &mut FreshAllocator,
     asm: &mut Assembler,
-) -> (
-    Vec<FreshVariable>,
-    [Reg<u64>; 4],
-    [Reg<u64>; 4],
-    [Reg<u64>; 4],
-) {
+    table: &Reg<*const ReductionTable>,
+    p: &mut Lazy<'_, [Reg<u64>; 4]>,
+) -> (Vec<FreshVariable>, [Reg<u64>; 4], [Reg<u64>; 4]) {
     let even = alloc.fresh_array();
     let odd = alloc.fresh_array();
     let omega = alloc.fresh_array();
-    let two_p_address: Reg<*const [u64; 4]> = alloc.fresh();
-    let table: Reg<*const ReductionTable> = alloc.fresh();
     let inputs = vec![
         FreshVariable::new("even", &even),
         FreshVariable::new("odd", &odd),
         FreshVariable::new("omega", &omega),
-        FreshVariable::new("two_p", slice::from_ref(&two_p_address)),
-        FreshVariable::new("table", slice::from_ref(&table)),
+        FreshVariable::new("table", slice::from_ref(table)),
     ];
 
     let product = widening_row_tree(alloc, asm, &odd, &omega);
-    let s = karatsuba::fold_balanced(alloc, asm, product, &table);
-    let (t, p) = karatsuba::finish(alloc, asm, s, &table);
-    let (q0, q1) = ldp(alloc, asm, &two_p_address.get(0));
-    let (q2, q3) = ldp(alloc, asm, &two_p_address.get(2));
+    let s = karatsuba::fold_balanced(alloc, asm, product, table);
+    let t = karatsuba::finish(alloc, asm, s, p, table);
+    let (q0, q1) = ldp(alloc, asm, &table.get(TWO_P_LIMB));
+    let (q2, q3) = ldp(alloc, asm, &table.get(TWO_P_LIMB + 2));
     let two_p = [q0, q1, q2, q3];
 
     let t = sub_if_at_least(alloc, asm, &t, &two_p);
@@ -79,7 +80,7 @@ fn butterfly(
     let addend: [Reg<u64>; 4] = array::from_fn(|i| and(alloc, asm, &two_p[i], &mask));
     let difference = add_u256(alloc, asm, &raw, &addend);
 
-    (inputs, sum, difference, p)
+    (inputs, sum, difference)
 }
 
 /// Widening product as rows `a * b[j]` (each one carry chain), then

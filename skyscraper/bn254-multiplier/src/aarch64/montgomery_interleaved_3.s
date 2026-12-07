@@ -600,7 +600,7 @@
   ins v6.d[0], x5
   ins v6.d[1], x3
   ucvtf.2d v6, v6
-  ldr x3, [x8, #128]
+  ldr x3, [x8, #160]
   mov x5, #16
   movk x5, #22847, lsl 32
   movk x5, #17151, lsl 48
