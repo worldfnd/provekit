@@ -21,7 +21,7 @@ pub const MUL: Setup = |alloc, asm| {
     let table = alloc.fresh();
     let t = widening_karatsuba(alloc, asm, &a, &b);
     let s = fold_balanced(alloc, asm, t, &table);
-    let out = finish(alloc, asm, s, &table);
+    let (out, _p) = finish(alloc, asm, s, &table);
     (
         vec![
             FreshVariable::new("a", &a),
@@ -159,7 +159,7 @@ fn sub_five(
 
 /// The balanced fold `s = (upper + t0*I3) + (t1*I2 + t2*I1)` of the product
 /// `t`, five limbs.
-fn fold_balanced(
+pub(crate) fn fold_balanced(
     alloc: &mut FreshAllocator,
     asm: &mut Assembler,
     t: [Reg<u64>; 8],
@@ -198,7 +198,7 @@ fn mul_constant(
 /// Sums the 128-bit products `x * c[i]` into five limbs: the low halves
 /// occupy limbs 0..4 and the high halves limbs 1..5. One carry chain, which
 /// cannot overflow because the full product is below 2^320.
-fn add_rows(
+pub(crate) fn add_rows(
     alloc: &mut FreshAllocator,
     asm: &mut Assembler,
     products: [[Reg<u64>; 2]; 4],
@@ -233,18 +233,21 @@ fn add_five(
 }
 
 /// The final step on the fold `s`: `m = mu0 * s0`, then `(s + m*p) / 2^64`
-/// without `low(m * p[0])` (see [`cancel_split`]).
-fn finish(
+/// without `low(m * p[0])` (see [`cancel_split`]). Also returns `p`, loaded
+/// from the table.
+pub(crate) fn finish(
     alloc: &mut FreshAllocator,
     asm: &mut Assembler,
     s: [Reg<u64>; 5],
     table: &Reg<*const ReductionTable>,
-) -> [Reg<u64>; 4] {
+) -> ([Reg<u64>; 4], [Reg<u64>; 4]) {
     let mu = ldr(alloc, asm, &table.get(MU0_LIMB));
     let m = hla::mul(alloc, asm, &mu, &s[0]);
     let (p0, p1) = ldp(alloc, asm, &table.get(P_LIMB));
     let (p2, p3) = ldp(alloc, asm, &table.get(P_LIMB + 2));
-    cancel_split(alloc, asm, s, &[p0, p1, p2, p3], &m)
+    let p = [p0, p1, p2, p3];
+    let out = cancel_split(alloc, asm, s, &p, &m);
+    (out, p)
 }
 
 /// Computes `(s + m*p) / 2^64` truncated to four limbs for the Montgomery `m`

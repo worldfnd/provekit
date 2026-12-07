@@ -1,5 +1,5 @@
 use {
-    bn254_multiplier_codegen::{karatsuba, schoolbook, simd},
+    bn254_multiplier_codegen::{butterfly, karatsuba, schoolbook, simd},
     hla::builder::{build_includable, Interleaving},
 };
 
@@ -70,5 +70,13 @@ fn main() {
     build_includable(
         "./asm/montgomery_mul.s",
         Interleaving::single(karatsuba::MUL),
+    );
+    build_includable(
+        "./asm/montgomery_butterfly.s",
+        Interleaving::single(butterfly::BUTTERFLY),
+    );
+    build_includable(
+        "./asm/montgomery_butterfly_canonical.s",
+        Interleaving::single(butterfly::BUTTERFLY_CANONICAL),
     );
 }
