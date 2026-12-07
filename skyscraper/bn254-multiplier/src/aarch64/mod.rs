@@ -258,6 +258,7 @@ mod tests {
         },
         ark_bn254::Fr,
         ark_ff::BigInt,
+        bn254_multiplier_constants::OUTPUT_MAX,
         fp_rounding::with_rounding_mode,
         proptest::proptest,
         std::array,
@@ -358,5 +359,100 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// Inputs that random sampling does not reach: the final step's `s0 == 0`
+    /// branch, zero operands and the input bound. In the first four pairs `a`
+    /// and `b0..b2` are random and `b3` is solved so that the low limb of the
+    /// fold, `s0 = t3 + t0·I3[0] + t1·I2[0] + t2·I1[0] mod 2^64`, is zero.
+    const EDGE_CASES: [([u64; 4], [u64; 4]); 7] = [
+        (
+            [
+                0x2dd5327e7795ff6d,
+                0xd2770e1fb531ffc5,
+                0x7691d0c65d6eb263,
+                0x37d606802a983ae5,
+            ],
+            [
+                0xb8f8288ef7c5e220,
+                0xaa7f9368206d2ca0,
+                0x06338ca37565c506,
+                0x89c38f40aef52a9e,
+            ],
+        ),
+        (
+            [
+                0x140a5dc018c2fd21,
+                0xd239ad66fb40f1b0,
+                0x54ceebc85345fae7,
+                0x8d3ac527cf0e2b10,
+            ],
+            [
+                0x9e123b7f3421e063,
+                0xa08fdfe137bfb1eb,
+                0x5936b5e0a6595e01,
+                0x849aa7d48f01e2e6,
+            ],
+        ),
+        (
+            [
+                0x50be8980c25eddab,
+                0x55eff08da6a98396,
+                0x12d19652c1c8e80b,
+                0x44b12266bed427f1,
+            ],
+            [
+                0xc11361f62c175cde,
+                0xccf96057dee7149c,
+                0x961c8be53c7789cb,
+                0x4c2a6b2027743506,
+            ],
+        ),
+        (
+            [
+                0x89ceec6db4b04145,
+                0xfe29f3c025a0f823,
+                0xe3eba1339c6c0804,
+                0x7827a11051e6e2b0,
+            ],
+            [
+                0x9b5b518e7c5e97bb,
+                0x0e755e2002b4c3f4,
+                0x6df798b88a1db922,
+                0x340b574ca3d32493,
+            ],
+        ),
+        ([0; 4], OUTPUT_MAX),
+        (OUTPUT_MAX, [0; 4]),
+        (OUTPUT_MAX, OUTPUT_MAX),
+    ];
+
+    /// `montgomery_mul` on [`EDGE_CASES`].
+    #[test]
+    fn test_montgomery_mul_edges() {
+        for (i, (a, b)) in EDGE_CASES.into_iter().enumerate() {
+            let result = montgomery_mul(a, b);
+            assert_eq!(reduce_ct(result), scalar_mul(a, b), "case {i}");
+            assert_eq!(ark_ff_reference(a, b), Fr::new(BigInt(result)), "case {i}");
+        }
+    }
+
+    /// The 3-way block on [`EDGE_CASES`], with the same pair in every lane.
+    #[test]
+    fn test_montgomery_interleaved_3_edges() {
+        for (i, (a, b)) in EDGE_CASES.into_iter().enumerate() {
+            let (av, bv) = (a.map(Simd::splat), b.map(Simd::splat));
+            let (out, outv) = unsafe {
+                with_rounding_mode((a, b, av, bv), |rtz, (a, b, av, bv)| {
+                    montgomery_interleaved_3(rtz, a, b, av, bv)
+                })
+            };
+            let expected = ark_ff_reference(a, b);
+            assert_eq!(expected, Fr::new(BigInt(out)), "case {i}, scalar lane");
+            for lane in 0..2 {
+                let simd = Fr::new(BigInt(outv.map(|x| x[lane])));
+                assert_eq!(expected, simd, "case {i}, SIMD lane {lane}");
+            }
+        }
     }
 }
