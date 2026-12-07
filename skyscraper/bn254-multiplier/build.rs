@@ -1,5 +1,5 @@
 use {
-    bn254_multiplier_codegen::{karatsuba, schoolbook, simd},
+    bn254_multiplier_codegen::{butterfly, karatsuba, schoolbook, simd},
     hla::builder::{build_includable, Interleaving},
     std::path::Path,
 };
@@ -54,5 +54,13 @@ fn main() {
     let path = Path::new("./src/aarch64/montgomery_mul.s");
     if !path.exists() {
         build_includable(path, Interleaving::single(karatsuba::MUL));
+    }
+    let path = Path::new("./src/aarch64/montgomery_butterfly.s");
+    if !path.exists() {
+        build_includable(path, Interleaving::single(butterfly::BUTTERFLY));
+    }
+    let path = Path::new("./src/aarch64/montgomery_butterfly_canonical.s");
+    if !path.exists() {
+        build_includable(path, Interleaving::single(butterfly::BUTTERFLY_CANONICAL));
     }
 }

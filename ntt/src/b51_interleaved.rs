@@ -10,7 +10,7 @@ use {
     std::mem,
 };
 
-define_ntt!(interleaved_ntt_nr, [u64; 4], b51_kernel);
+define_ntt!(interleaved_ntt_nr, [u64; 4], b51_kernel, b51_kernel);
 
 pub fn ntt_nr_b51(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     let new_root = extend_roots_table(codeword_size);

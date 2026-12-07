@@ -3,7 +3,7 @@ use {
     ark_bn254::Fr,
 };
 
-define_ntt!(interleaved_ntt_nr, Fr, ark_kernel);
+define_ntt!(interleaved_ntt_nr, Fr, ark_kernel, ark_kernel);
 
 pub fn ntt_nr_ark(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     let new_root = extend_roots_table(codeword_size);

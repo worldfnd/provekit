@@ -106,6 +106,7 @@ mod tests {
     use {
         super::*,
         ark_ff::{BigInt, PrimeField},
+        ntt::workload_size,
         proptest::{collection, prelude::*},
         whir::algebra::ntt::NttEngine,
     };
@@ -117,8 +118,12 @@ mod tests {
     proptest! {
         #[test]
         fn interleaved_encode_matches_whir_reference(
-            log_msg in 0_usize..=4,
-            log_extra in 0_usize..=3,
+            // Messages up to a quarter of a workload: with the mask a coset
+            // holds up to half a workload, so four interleaved messages make
+            // groups of two workloads and the NTT's outer loops run as well.
+            log_msg in 0..=(workload_size::<Fr>() / 4).ilog2() as usize,
+            // Up to 32 cosets: the NTT's second outer loop starts at 32 groups.
+            log_extra in 0_usize..=5,
             num_messages in 1_usize..=4,
             log_mask in 0_usize..=3,
             messages_flat in collection::vec(fr(), 0..=64),
