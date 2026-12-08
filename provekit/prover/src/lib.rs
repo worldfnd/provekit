@@ -129,7 +129,7 @@ impl Prove for Prover {
             .whir_for_witness
             .create_domain_separator()
             .instance(&instance);
-        let mut merlin = ProverState::new(&ds, TranscriptSponge::default());
+        let mut merlin = ProverState::<TranscriptSponge>::new(&ds);
 
         let mut witness: Vec<Option<FieldElement>> = vec![None; num_witnesses];
 

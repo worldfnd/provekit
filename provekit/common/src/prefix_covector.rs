@@ -1,7 +1,15 @@
 use {
     crate::FieldElement,
+    ark_serialize::CanonicalSerialize,
     ark_std::{One, Zero},
-    whir::algebra::{dot, linear_form::LinearForm, multilinear_extend},
+    whir::{
+        algebra::{
+            dot,
+            linear_form::{encode_tag, encode_vector, LinearForm},
+            multilinear_extend,
+        },
+        transcript::{codecs::U64, Encoding},
+    },
 };
 
 /// A covector that stores only a power-of-two prefix, with the rest
@@ -61,6 +69,23 @@ impl PrefixCovector {
     }
 }
 
+impl Encoding for PrefixCovector {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        const TAG: &str = "provekit/prefix-covector";
+        let elem_size = self
+            .vector
+            .first()
+            .map_or(0, CanonicalSerialize::compressed_size);
+        let mut out = Vec::with_capacity(8 + TAG.len() + 8 + 8 + elem_size * self.vector.len());
+        encode_tag(&mut out, TAG);
+        out.extend_from_slice(&U64(self.domain_size as u64).encode());
+        encode_vector(&mut out, &self.vector);
+        out
+    }
+}
+
 impl LinearForm<FieldElement> for PrefixCovector {
     fn size(&self) -> usize {
         self.domain_size
@@ -108,6 +133,25 @@ impl OffsetCovector {
             offset,
             domain_size,
         }
+    }
+}
+
+impl Encoding for OffsetCovector {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        const TAG: &str = "provekit/offset-covector";
+        let elem_size = self
+            .weights
+            .first()
+            .map_or(0, CanonicalSerialize::compressed_size);
+        let mut out =
+            Vec::with_capacity(8 + TAG.len() + 8 + 8 + 8 + elem_size * self.weights.len());
+        encode_tag(&mut out, TAG);
+        out.extend_from_slice(&U64(self.domain_size as u64).encode());
+        out.extend_from_slice(&U64(self.offset as u64).encode());
+        encode_vector(&mut out, &self.weights);
+        out
     }
 }
 
@@ -259,6 +303,27 @@ impl SparseCovector {
             entries,
             domain_size,
         }
+    }
+}
+
+impl Encoding for SparseCovector {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        const TAG: &str = "provekit/sparse-covector";
+        let elem_size = self.entries.first().map_or(0, |(_, w)| w.compressed_size());
+        let mut out =
+            Vec::with_capacity(8 + TAG.len() + 8 + 8 + (8 + elem_size) * self.entries.len());
+        encode_tag(&mut out, TAG);
+        out.extend_from_slice(&U64(self.domain_size as u64).encode());
+        out.extend_from_slice(&U64(self.entries.len() as u64).encode());
+        for &(pos, weight) in &self.entries {
+            out.extend_from_slice(&U64(pos as u64).encode());
+            weight
+                .serialize_compressed(&mut out)
+                .expect("writing to a Vec cannot fail");
+        }
+        out
     }
 }
 
@@ -591,5 +656,61 @@ mod tests {
         let pc = PrefixCovector::new(vec![fe(5), FieldElement::zero()], 4);
         let point = vec![fe(7), fe(11)];
         assert_eq!(sc.mle_evaluate(&point), pc.mle_evaluate(&point));
+    }
+
+    #[test]
+    fn linear_form_encodings_have_unique_tags() {
+        use whir::algebra::linear_form::Covector;
+
+        let weights = vec![fe(3), fe(7)];
+        let prefix = PrefixCovector::new(weights.clone(), 4);
+        let offset = OffsetCovector::new(weights.clone(), 0, 4);
+        let sparse = SparseCovector::new(vec![(0, fe(3)), (1, fe(7))], 4);
+        let dense = Covector::new(vec![
+            fe(3),
+            fe(7),
+            FieldElement::zero(),
+            FieldElement::zero(),
+        ]);
+
+        let encodings = [
+            prefix.encode(),
+            offset.encode(),
+            sparse.encode(),
+            dense.encode(),
+        ];
+        for i in 0..encodings.len() {
+            for j in (i + 1)..encodings.len() {
+                assert_ne!(encodings[i], encodings[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn linear_form_encodings_bind_all_fields() {
+        // PrefixCovector: domain_size and vector
+        let p1 = PrefixCovector::new(vec![fe(1), fe(2)], 4);
+        let p2 = PrefixCovector::new(vec![fe(1), fe(2)], 8);
+        let p3 = PrefixCovector::new(vec![fe(1), fe(3)], 4);
+        assert_ne!(p1.encode(), p2.encode());
+        assert_ne!(p1.encode(), p3.encode());
+
+        // OffsetCovector: domain_size, offset, and weights
+        let o1 = OffsetCovector::new(vec![fe(1), fe(2)], 1, 4);
+        let o2 = OffsetCovector::new(vec![fe(1), fe(2)], 1, 8);
+        let o3 = OffsetCovector::new(vec![fe(1), fe(2)], 2, 4);
+        let o4 = OffsetCovector::new(vec![fe(1), fe(3)], 1, 4);
+        assert_ne!(o1.encode(), o2.encode());
+        assert_ne!(o1.encode(), o3.encode());
+        assert_ne!(o1.encode(), o4.encode());
+
+        // SparseCovector: domain_size, positions, and weights
+        let s1 = SparseCovector::new(vec![(0, fe(1)), (2, fe(5))], 4);
+        let s2 = SparseCovector::new(vec![(0, fe(1)), (2, fe(5))], 8);
+        let s3 = SparseCovector::new(vec![(0, fe(1)), (3, fe(5))], 4);
+        let s4 = SparseCovector::new(vec![(0, fe(1)), (2, fe(6))], 4);
+        assert_ne!(s1.encode(), s2.encode());
+        assert_ne!(s1.encode(), s3.encode());
+        assert_ne!(s1.encode(), s4.encode());
     }
 }
