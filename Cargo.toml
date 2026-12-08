@@ -23,7 +23,7 @@ exclude = ["playground/passport-input-gen"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.88"
 authors = [
   "Remco Bloemen <remco@world.org>",
   "Philipp Sippl <philipp@world.org>",
@@ -195,5 +195,4 @@ spongefish = { package = "provekit-spongefish", version = "0.2.0", features = [
   "ark-ff",
   "sha2",
 ] }
-spongefish-pow = { package = "provekit-spongefish-pow", version = "0.2.0" }
 whir = { git = "https://github.com/worldfnd/whir.git", rev = "72fc4abfcdb07e2814eef867b249959f8f994f13", features = ["tracing"] }

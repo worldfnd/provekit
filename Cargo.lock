@@ -516,9 +516,6 @@ name = "arrayvec"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
-dependencies = [
- "zeroize",
-]
 
 [[package]]
 name = "async-lsp"
@@ -773,7 +770,6 @@ dependencies = [
  "constant_time_eq",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "zeroize",
 ]
 
 [[package]]
@@ -866,12 +862,6 @@ name = "byte-slice-cast"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7575182f7272186991736b70173b0ea045398f984bf5ebbb3804736ce1330c9d"
-
-[[package]]
-name = "bytemuck"
-version = "1.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8efb64bd706a16a1bdde310ae86b351e4d21550d98d056f22f8a7f7a2183fec"
 
 [[package]]
 name = "byteorder"
@@ -3964,7 +3954,6 @@ dependencies = [
  "itertools 0.14.0",
  "postcard",
  "provekit-spongefish",
- "provekit-spongefish-pow",
  "provekit_acir",
  "provekit_noirc_abi",
  "rayon",
@@ -4053,28 +4042,12 @@ checksum = "36fae7879976a7da05091f70da9652465b0dbba51adb8ae8e71731b1d47d047d"
 dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
- "blake3",
  "digest 0.10.7",
- "keccak 0.1.6",
  "p3-koala-bear",
  "rand 0.8.6",
  "sha2 0.10.9",
  "sha3",
  "zeroize",
-]
-
-[[package]]
-name = "provekit-spongefish-pow"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2482a98b65f7545992cc59f92d0e439c9ec0fcbc53e262c3be81d57bf9b33c0"
-dependencies = [
- "blake3",
- "bytemuck",
- "keccak 0.1.6",
- "provekit-spongefish",
- "rand 0.8.6",
- "rayon",
 ]
 
 [[package]]
