@@ -13,7 +13,7 @@ pub type WhirZkConfig = ProtocolConfig<Identity<FieldElement>>;
 pub type WhirDomainSeparator = transcript::DomainSeparator<'static, ()>;
 
 /// Type alias for the whir prover transcript state.
-pub type WhirProverState = transcript::ProverState;
+pub type WhirProverState = transcript::ProverState<crate::TranscriptSponge>;
 
 /// Type alias for the whir proof.
 pub type WhirProof = transcript::Proof;
