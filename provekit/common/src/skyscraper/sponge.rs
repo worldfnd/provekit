@@ -27,14 +27,12 @@ pub struct Skyscraper;
 impl Permutation<64> for Skyscraper {
     type U = u8;
 
-    fn permute(&self, state: &[u8; 64]) -> [u8; 64] {
+    fn permute_mut(&self, state: &mut [u8; 64]) {
         let left = bytes_to_fr(&state[..32]);
         let right = bytes_to_fr(&state[32..]);
         let (l2, r2) = skyscraper::reference::permute(left, right);
-        let mut out = [0u8; 64];
-        out[..32].copy_from_slice(&fr_to_bytes(l2));
-        out[32..].copy_from_slice(&fr_to_bytes(r2));
-        out
+        state[..32].copy_from_slice(&fr_to_bytes(l2));
+        state[32..].copy_from_slice(&fr_to_bytes(r2));
     }
 }
 

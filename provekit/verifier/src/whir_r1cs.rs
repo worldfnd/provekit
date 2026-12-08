@@ -62,7 +62,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             #[cfg(debug_assertions)]
             pattern: proof.pattern.clone(),
         };
-        let mut arthur = VerifierState::new(&ds, &whir_proof, TranscriptSponge::default());
+        let mut arthur = VerifierState::<TranscriptSponge>::new(&ds, &whir_proof);
 
         let commitment_1 = self
             .whir_witness
