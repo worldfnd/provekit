@@ -23,7 +23,6 @@ ark-ff.workspace = true
 ark-serialize.workspace = true
 ark-std.workspace = true
 spongefish.workspace = true
-spongefish-pow.workspace = true
 whir.workspace = true
 
 # 3rd party
