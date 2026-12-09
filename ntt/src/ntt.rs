@@ -2,8 +2,6 @@
 use crate::ark_interleaved::ntt_nr_ark;
 #[cfg(target_arch = "aarch64")]
 use crate::b64_interleaved::ntt_nr_b64;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-use crate::r29_interleaved::{self, interleaved_encode_r29, ntt_nr_r29};
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
@@ -114,19 +112,10 @@ static ENGINE: LazyLock<RwLock<NTTEngine>> = LazyLock::new(|| RwLock::new(NTTEng
 /// * `values` - A mutable reference to an NTT container holding the
 ///   coefficients to be transformed.
 ///
-/// Uses the assembly butterflies on aarch64, the r29 kernel on wasm with SIMD
-/// for the shapes it supports (an interleave factor `values.len() /
-/// codeword_size` that is a power of two of at least 4), and arkworks
-/// otherwise.
+/// Uses the assembly butterflies on aarch64 and arkworks elsewhere.
 pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     #[cfg(target_arch = "aarch64")]
     ntt_nr_b64(values, codeword_size, num_groups);
-    // REVIEW: is simd128 now enabled by default on all major browsers. What is the
-    // cutoff point?
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if r29_interleaved::supported(values.len(), codeword_size, num_groups) {
-        return ntt_nr_r29(values, codeword_size, num_groups);
-    }
     #[cfg(not(target_arch = "aarch64"))]
     ntt_nr_ark(values, codeword_size, num_groups);
 }
@@ -139,8 +128,9 @@ pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
 /// to the coset size `codeword_length / num_cosets`), copies the first coset
 /// into the other `num_cosets - 1`, and runs [`ntt_nr`] on the result.
 ///
-/// Uses the single-buffer r29 encode on wasm with SIMD for the shapes it
-/// supports (see [`ntt_nr`]), these steps otherwise.
+/// Uses the single-buffer r29 encode on targets with 128-bit integer SIMD
+/// other than arm64, for the shapes it supports (a `num_polynomials` that is
+/// a power of two of at least 4), these steps otherwise.
 pub fn interleaved_encode(
     num_polynomials: usize,
     polynomial_length: usize,
@@ -148,17 +138,49 @@ pub fn interleaved_encode(
     num_cosets: usize,
     coefficient: impl Fn(usize, usize) -> Fr + Sync,
 ) -> Vec<Fr> {
-    let m = num_polynomials;
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if r29_interleaved::supported(m * codeword_length, codeword_length, num_cosets) {
-        return interleaved_encode_r29(
-            m,
+    // arm64 uses arkworks until its own kernel lands; targets without SIMD use
+    // arkworks, since `std::simd` falls back to scalar code there.
+    // REVIEW: is simd128 now enabled by default on all major browsers. What is the
+    // cutoff point?
+    #[cfg(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "sse2"
+        ),
+        all(target_arch = "arm", target_feature = "neon"),
+    ))]
+    if crate::r29_interleaved::supported(
+        num_polynomials * codeword_length,
+        codeword_length,
+        num_cosets,
+    ) {
+        return crate::r29_interleaved::interleaved_encode_r29(
+            num_polynomials,
             polynomial_length,
             codeword_length,
             num_cosets,
             coefficient,
         );
     }
+    interleaved_encode_ark(
+        num_polynomials,
+        polynomial_length,
+        codeword_length,
+        num_cosets,
+        coefficient,
+    )
+}
+
+/// The steps [`interleaved_encode`] lists, on a `Vec<Fr>`.
+fn interleaved_encode_ark(
+    num_polynomials: usize,
+    polynomial_length: usize,
+    codeword_length: usize,
+    num_cosets: usize,
+    coefficient: impl Fn(usize, usize) -> Fr + Sync,
+) -> Vec<Fr> {
+    let m = num_polynomials;
     let mut values = vec![Fr::ZERO; m * codeword_length];
     for (column, row) in values
         .chunks_exact_mut(m)

@@ -114,6 +114,7 @@ fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
     // Column `k` takes limbs 0 to `k` of either operand. `m[k]` is not
     // chosen yet: the second `zip` stops before `p[0]`.
     // FIPS approach
+    //
     seq!(k in 0..9 {
         for (&x, &y) in a[..=k].iter().zip(b[..=k].iter().rev()) {
             acc[0] += mul_lanes01(x, y);
@@ -123,9 +124,9 @@ fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
             acc[0] += mul_lanes01(x, y);
             acc[1] += mul_lanes23(x, y);
         }
-        // m = -t * p^-1 mod 2^29 with p^-1 = -(1 + 2^28) mod 2^29, i.e.
-        // m = t * (2^28 - 1), on the narrowed low halves: it clears the
-        // column's low 29 bits.
+        // m = -t * p^-1 mod 2^29 with -p^-1 = -(1 + 2^28) = 2^28 - 1 mod
+        // 2^29 (`p[0]` is its own inverse), i.e. m = t * (2^28 - 1), on the
+        // narrowed low halves: it clears the column's low 29 bits.
         m[k] = (narrow(acc[0], acc[1]) * mmul) & mask;
         acc[0] += mul_lanes01(m[k], p[0]);
         acc[1] += mul_lanes23(m[k], p[0]);

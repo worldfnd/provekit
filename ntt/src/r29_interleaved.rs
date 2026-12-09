@@ -3,10 +3,10 @@
 //!
 //! The values stay in limb form between layers: they are converted once
 //! before the first layer, and the last layer's butterfly reduces its outputs
-//! to canonical field elements (see [`last_butterfly`]).
+//! to canonical field elements (see `last_butterfly`).
 //!
 //! Only for an interleave factor `m = len / codeword_size` that is a power of
-//! two of at least 4 (see [`supported`]). Every butterfly then pairs whole
+//! two of at least 4 (see `supported`). Every butterfly then pairs whole
 //! `R29x4`s, since partners are a multiple of `m` elements apart, and the
 //! four lanes of an `R29x4` share its twiddle.
 
@@ -118,8 +118,7 @@ pub(crate) fn supported(len: usize, codeword_size: usize, num_groups: usize) -> 
 ///
 /// # Panics
 ///
-/// When the shape is not [`supported`]; [`crate::ntt_nr`] sends those shapes
-/// to ark.
+/// When the shape is not `supported`.
 pub fn ntt_nr_r29(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     assert!(
         supported(values.len(), codeword_size, num_groups),
@@ -155,7 +154,7 @@ pub fn ntt_nr_r29(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
 ///
 /// # Panics
 ///
-/// When the shape is not [`supported`]; [`crate::interleaved_encode`] sends
+/// When the shape is not `supported`; [`crate::interleaved_encode`] sends
 /// those shapes elsewhere.
 pub fn interleaved_encode_r29(
     num_polynomials: usize,
@@ -188,20 +187,23 @@ pub fn interleaved_encode_r29(
     let blocks: &mut [MaybeUninit<R29x4>] =
         unsafe { core::slice::from_raw_parts_mut(base.add(offset).cast(), num_blocks) };
 
-    blocks[..coset_blocks]
+    // The first coset: `polynomial_length` columns of coefficients, then
+    // zeros. `m` is a multiple of 4, so the four lanes of an `R29x4` are
+    // four polynomials of one column.
+    let (coefficients, padding) = blocks[..coset_blocks].split_at_mut(polynomial_length * m / 4);
+    coefficients
         .par_iter_mut()
         .enumerate()
         .for_each(|(b, slot)| {
+            let (column, polynomial) = (4 * b / m, 4 * b % m);
             slot.write(r29::to_r29x4(array::from_fn(|lane| {
-                let i = 4 * b + lane;
-                let (column, polynomial) = (i / m, i % m);
-                if column < polynomial_length {
-                    coefficient(polynomial, column).0 .0
-                } else {
-                    Fr::ZERO.0 .0
-                }
+                coefficient(polynomial + lane, column).0 .0
             })));
         });
+    let zero = r29::to_r29x4([Fr::ZERO.0 .0; 4]);
+    padding.par_iter_mut().for_each(|slot| {
+        slot.write(zero);
+    });
     for k in 1..num_cosets {
         blocks.copy_within(0..coset_blocks, k * coset_blocks);
     }
@@ -278,12 +280,11 @@ mod tests {
     fn matches_ark_random() {
         for log_n in 1..=14 {
             let n = 1usize << log_n;
-            for num_groups in [1, 2, 4, 8] {
-                for m in [4, 8, 16] {
-                    if num_groups >= n || n * m > 1 << 16 {
-                        continue;
-                    }
-                    check(random(n * m), n, num_groups);
+            // 1 to 8 groups, fewer than `n`; interleave factors 4 to 16, up
+            // to 2^16 values.
+            for log_groups in 0..log_n.min(4) {
+                for log_m in 2..=(16 - log_n).min(4) {
+                    check(random(n << log_m), n, 1 << log_groups);
                 }
             }
         }
