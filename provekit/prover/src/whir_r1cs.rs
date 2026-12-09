@@ -153,7 +153,8 @@ impl WhirR1CSProver for WhirR1CSScheme {
         drop(full_witness);
 
         let alphas = calculate_external_row_of_r1cs_matrices(&alpha, &r1cs);
-        let (x, public_weight) = get_public_weights(public_inputs, &mut merlin, self.m);
+        let x = (!public_inputs.is_empty() || !self.challenge_offsets.is_empty())
+            .then(|| merlin.verifier_message::<FieldElement>());
 
         let blinding_offset = blinding.offset;
         let blinding_weights = expand_powers::<4>(&alpha);
@@ -165,20 +166,23 @@ impl WhirR1CSProver for WhirR1CSScheme {
             let (mut weights, evals) =
                 create_weights_and_evaluations::<3>(self.m, &commitment.polynomial, alphas);
 
-            for eval in &evals {
-                merlin.prover_message(eval);
-            }
+            // WHIR absorbs all linear forms and evaluations as a public message
+            // before sampling its RLC challenge, so send evaluations as hints
+            // rather than transcript-bound prover messages.
+            merlin.prover_hints(&evals);
 
+            let mut evaluations = Vec::with_capacity(5);
             if !public_inputs.is_empty() {
+                let x = x.expect("x sampled when public_inputs is non-empty");
+                let public_weight = make_public_weight(x, public_inputs.len(), self.m);
                 let public_eval = compute_public_weight_evaluation(
                     &mut weights,
                     &commitment.polynomial,
                     public_weight,
                 );
-                merlin.prover_message(&public_eval);
+                evaluations.push(public_eval);
             }
-
-            let mut evaluations = compute_evaluations(&weights, &commitment.polynomial);
+            evaluations.extend_from_slice(&evals);
             evaluations.push(blinding_eval);
 
             let blinding_covector =
@@ -215,29 +219,23 @@ impl WhirR1CSProver for WhirR1CSScheme {
 
             let evals_1 = compute_alpha_evals(&c1.polynomial, &alphas_1);
             let evals_2 = compute_alpha_evals(&c2.polynomial, &alphas_2);
-            for eval in &evals_1 {
-                merlin.prover_message(eval);
-            }
-            for eval in &evals_2 {
-                merlin.prover_message(eval);
-            }
+            merlin.prover_hints(&evals_1);
+            merlin.prover_hints(&evals_2);
 
             let public_1 = if !public_inputs.is_empty() {
-                let p1 = compute_public_eval(x, public_inputs.len(), &c1.polynomial);
-                merlin.prover_message(&p1);
-                Some(p1)
+                let x = x.expect("x sampled when public_inputs is non-empty");
+                Some(compute_public_eval(x, public_inputs.len(), &c1.polynomial))
             } else {
                 None
             };
 
-            // Challenge binding: compute eval of challenge positions in w2 and
-            // send as transcript-bound message so the verifier can check that
-            // the committed w2 polynomial contains the correct Fiat-Shamir
-            // challenges.
             let challenge_eval = if !self.challenge_offsets.is_empty() {
-                let ce = compute_challenge_eval(x, &self.challenge_offsets, &c2.polynomial);
-                merlin.prover_message(&ce);
-                Some(ce)
+                let x = x.expect("x sampled when challenge_offsets is non-empty");
+                Some(compute_challenge_eval(
+                    x,
+                    &self.challenge_offsets,
+                    &c2.polynomial,
+                ))
             } else {
                 None
             };
@@ -251,6 +249,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
                 let mut weights = build_prefix_covectors(self.m, alphas_1);
                 let mut evaluations: Vec<FieldElement> = Vec::new();
                 if let Some(pe) = public_1 {
+                    let x = x.expect("x sampled when public_inputs is non-empty");
                     weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
                     evaluations.push(pe);
                 }
@@ -277,8 +276,10 @@ impl WhirR1CSProver for WhirR1CSScheme {
                 let weights = build_prefix_covectors(self.m, alphas_2);
                 let mut evaluations: Vec<FieldElement> = evals_2;
 
-                let challenge_weight = challenge_eval
-                    .map(|_| make_challenge_weight(x, &self.challenge_offsets, self.m));
+                let challenge_weight = challenge_eval.map(|_| {
+                    let x = x.expect("x sampled when challenge_offsets is non-empty");
+                    make_challenge_weight(x, &self.challenge_offsets, self.m)
+                });
                 let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
                     .iter()
                     .map(|w| w as &dyn LinearForm<FieldElement>)
@@ -498,7 +499,7 @@ pub fn run_zk_sumcheck_prover(
         &weight_vec,
         &w1_polynomial[blinding_offset..blinding_offset + weight_vec.len()],
     );
-    merlin.prover_message(&blinding_eval);
+    merlin.prover_hint(&blinding_eval);
 
     (alpha, blinding_eval)
 }
@@ -524,16 +525,6 @@ fn create_weights_and_evaluations<const N: usize>(
     (weights, evals)
 }
 
-fn compute_evaluations(
-    weights: &[PrefixCovector],
-    polynomial: &[FieldElement],
-) -> Vec<FieldElement> {
-    weights
-        .iter()
-        .map(|w| dot(w.vector(), &polynomial[..w.vector().len()]))
-        .collect()
-}
-
 fn compute_public_weight_evaluation(
     weights: &mut Vec<PrefixCovector>,
     polynomial: &[FieldElement],
@@ -543,17 +534,4 @@ fn compute_public_weight_evaluation(
     let eval = dot(public_weights.vector(), &polynomial[..n]);
     weights.insert(0, public_weights);
     eval
-}
-
-fn get_public_weights(
-    public_inputs: &PublicInputs,
-    merlin: &mut ProverState<TranscriptSponge>,
-    m: usize,
-) -> (FieldElement, PrefixCovector) {
-    let public_inputs_hash = public_inputs.hash();
-    merlin.prover_message(&public_inputs_hash);
-
-    let x: FieldElement = merlin.verifier_message();
-
-    (x, make_public_weight(x, public_inputs.len(), m))
 }
