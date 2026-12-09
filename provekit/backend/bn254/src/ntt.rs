@@ -1,7 +1,7 @@
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::interleaved_encode,
+    ntt::ntt_nr,
     tracing::instrument,
     whir::{
         algebra::ntt::{Polynomials, ReedSolomon},
@@ -68,34 +68,113 @@ impl ReedSolomon<Fr> for RSFr {
         }
         let num_cosets = codeword_length / coset_size;
 
-        let segments = polynomials.segments();
-        let coefficient = |polynomial: usize, mut column: usize| {
-            for segment in segments {
-                let row_width = segment.row_width();
-                if column < row_width {
-                    let rows_per_buffer = segment.rows_per_buffer();
-                    let row = polynomial % rows_per_buffer;
-                    let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-                    return buffer[row * row_width + column];
-                }
-                column -= row_width;
-            }
-            // Past the last segment: the zero padding up to the coset size.
-            Fr::ZERO
-        };
-
-        Buffer::from(interleaved_encode(
-            num_polynomials,
-            polynomial_length,
+        // The single-buffer r29 encode on targets with 128-bit integer SIMD
+        // other than arm64. arm64 uses arkworks until its own kernel lands;
+        // targets without SIMD use arkworks, since `std::simd` falls back to
+        // scalar code there.
+        // REVIEW: is simd128 now enabled by default on all major browsers. What
+        // is the cutoff point?
+        #[cfg(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                target_feature = "sse2"
+            ),
+            all(target_arch = "arm", target_feature = "neon"),
+        ))]
+        if ntt::r29_interleaved::supported(
+            num_polynomials * codeword_length,
             codeword_length,
             num_cosets,
-            coefficient,
-        ))
+        ) {
+            return interleaved_encode_r29(polynomials, codeword_length, num_cosets);
+        }
+
+        interleaved_encode_ark(polynomials, codeword_length, num_cosets)
     }
 
     fn generator(&self, codeword_length: usize) -> Fr {
         Fr::get_root_of_unity(codeword_length as u64).unwrap()
     }
+}
+
+/// The r29 encode for [`RSFr::interleaved_encode`]: the single-buffer
+/// [`ntt::r29_interleaved::interleaved_encode_r29`], reading each coefficient
+/// from the segments. Built on the targets where that method calls it.
+#[cfg(any(
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ),
+    all(target_arch = "arm", target_feature = "neon"),
+))]
+fn interleaved_encode_r29(
+    polynomials: Polynomials<'_, Fr>,
+    codeword_length: usize,
+    num_cosets: usize,
+) -> Buffer<Fr> {
+    let segments = polynomials.segments();
+    let coefficient = |polynomial: usize, mut column: usize| {
+        for segment in segments {
+            let row_width = segment.row_width();
+            if column < row_width {
+                let rows_per_buffer = segment.rows_per_buffer();
+                let row = polynomial % rows_per_buffer;
+                let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
+                return buffer[row * row_width + column];
+            }
+            column -= row_width;
+        }
+        // Past the last segment: the zero padding up to the coset size.
+        Fr::ZERO
+    };
+    Buffer::from(ntt::r29_interleaved::interleaved_encode_r29(
+        polynomials.len(),
+        polynomials.polynomial_length(),
+        codeword_length,
+        num_cosets,
+        coefficient,
+    ))
+}
+
+/// The arkworks encode for [`RSFr::interleaved_encode`]: transposes the
+/// coefficients into the first coset, copies it into the others and runs
+/// [`ntt_nr`].
+fn interleaved_encode_ark(
+    polynomials: Polynomials<'_, Fr>,
+    codeword_length: usize,
+    num_cosets: usize,
+) -> Buffer<Fr> {
+    let num_polynomials = polynomials.len();
+    let coset_size = codeword_length / num_cosets;
+    let total_size = num_polynomials * codeword_length;
+
+    let mut result = vec![Fr::ZERO; total_size];
+    let mut column_offset = 0;
+    for segment in polynomials.segments() {
+        let row_width = segment.row_width();
+        let rows_per_buffer = segment.rows_per_buffer();
+        for polynomial in 0..num_polynomials {
+            let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
+            let row = polynomial % rows_per_buffer;
+            let start = row * row_width;
+            for column in 0..row_width {
+                result[(column_offset + column) * num_polynomials + polynomial] =
+                    buffer[start + column];
+            }
+        }
+        column_offset += row_width;
+    }
+
+    let chunk_size = coset_size * num_polynomials;
+    for k in 1..num_cosets {
+        result.copy_within(0..chunk_size, k * chunk_size);
+    }
+
+    ntt_nr(&mut result, codeword_length, num_cosets);
+
+    Buffer::from(result)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

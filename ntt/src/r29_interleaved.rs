@@ -104,7 +104,7 @@ fn twiddle(root: Fr) -> [u32; 9] {
 /// codeword_size`, since the last layer leaves the output in canonical form),
 /// and an interleave factor `len / codeword_size` that is a power of two of
 /// at least 4.
-pub(crate) fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
+pub fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
     codeword_size.is_power_of_two()
         && num_groups.is_power_of_two()
         && num_groups < codeword_size
@@ -142,9 +142,14 @@ pub fn ntt_nr_r29(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
         });
 }
 
-/// Interleaved Reed-Solomon encoding in a single buffer.
+/// Interleaved Reed-Solomon encoding of `num_polynomials` polynomials of
+/// `polynomial_length` coefficients each into codewords of `codeword_length`,
+/// in a single buffer.
 ///
-/// The same result as [`crate::interleaved_encode`] with any kernel.
+/// The result of filling `values[column * num_polynomials + polynomial] =
+/// coefficient(polynomial, column)` for `column < polynomial_length` (zero up
+/// to the coset size `codeword_length / num_cosets`), copying the first coset
+/// into the other `num_cosets - 1`, and running [`crate::ntt_nr`] on that.
 ///
 /// One buffer serves the whole encode, sized for the limb form (9/8 of the
 /// codeword). The coefficients are converted to limbs as they are gathered
@@ -154,8 +159,7 @@ pub fn ntt_nr_r29(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
 ///
 /// # Panics
 ///
-/// When the shape is not `supported`; [`crate::interleaved_encode`] sends
-/// those shapes elsewhere.
+/// When the shape is not `supported`.
 pub fn interleaved_encode_r29(
     num_polynomials: usize,
     polynomial_length: usize,
