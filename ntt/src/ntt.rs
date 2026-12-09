@@ -1,12 +1,12 @@
-#[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "aarch64"))]
 use crate::ark_interleaved::ntt_nr_ark;
-#[cfg(target_arch = "wasm32")]
-use crate::b51_interleaved::ntt_nr_b51;
 #[cfg(target_arch = "aarch64")]
 use crate::b64_interleaved::ntt_nr_b64;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use crate::r29_interleaved::{self, interleaved_encode_r29, ntt_nr_r29};
 use {
     ark_bn254::Fr,
-    ark_ff::{FftField, Field},
+    ark_ff::{AdditiveGroup, FftField, Field},
     rayon::{
         iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
         slice::ParallelSliceMut,
@@ -114,15 +114,67 @@ static ENGINE: LazyLock<RwLock<NTTEngine>> = LazyLock::new(|| RwLock::new(NTTEng
 /// * `values` - A mutable reference to an NTT container holding the
 ///   coefficients to be transformed.
 ///
-/// Uses the assembly butterflies on aarch64, the b51 kernel on wasm and
-/// arkworks elsewhere.
+/// Uses the assembly butterflies on aarch64, the r29 kernel on wasm with SIMD
+/// for the shapes it supports (an interleave factor `values.len() /
+/// codeword_size` that is a power of two of at least 4), and arkworks
+/// otherwise.
 pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     #[cfg(target_arch = "aarch64")]
     ntt_nr_b64(values, codeword_size, num_groups);
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
+    // REVIEW: is simd128 now enabled by default on all major browsers. What is the
+    // cutoff point?
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if r29_interleaved::supported(values.len(), codeword_size, num_groups) {
+        return ntt_nr_r29(values, codeword_size, num_groups);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     ntt_nr_ark(values, codeword_size, num_groups);
-    #[cfg(target_arch = "wasm32")]
-    ntt_nr_b51(values, codeword_size, num_groups);
+}
+
+/// Interleaved Reed-Solomon encoding of `num_polynomials` polynomials of
+/// `polynomial_length` coefficients each into codewords of `codeword_length`.
+///
+/// Fills `values[column * num_polynomials + polynomial] =
+/// coefficient(polynomial, column)` for `column < polynomial_length` (zero up
+/// to the coset size `codeword_length / num_cosets`), copies the first coset
+/// into the other `num_cosets - 1`, and runs [`ntt_nr`] on the result.
+///
+/// Uses the single-buffer r29 encode on wasm with SIMD for the shapes it
+/// supports (see [`ntt_nr`]), these steps otherwise.
+pub fn interleaved_encode(
+    num_polynomials: usize,
+    polynomial_length: usize,
+    codeword_length: usize,
+    num_cosets: usize,
+    coefficient: impl Fn(usize, usize) -> Fr + Sync,
+) -> Vec<Fr> {
+    let m = num_polynomials;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if r29_interleaved::supported(m * codeword_length, codeword_length, num_cosets) {
+        return interleaved_encode_r29(
+            m,
+            polynomial_length,
+            codeword_length,
+            num_cosets,
+            coefficient,
+        );
+    }
+    let mut values = vec![Fr::ZERO; m * codeword_length];
+    for (column, row) in values
+        .chunks_exact_mut(m)
+        .take(polynomial_length)
+        .enumerate()
+    {
+        for (polynomial, value) in row.iter_mut().enumerate() {
+            *value = coefficient(polynomial, column);
+        }
+    }
+    let coset_length = codeword_length / num_cosets * m;
+    for k in 1..num_cosets {
+        values.copy_within(0..coset_length, k * coset_length);
+    }
+    ntt_nr(&mut values, codeword_length, num_cosets);
+    values
 }
 
 pub fn extend_roots_table<'a>(codeword_size: usize) -> RwLockReadGuard<'a, NTTEngine> {

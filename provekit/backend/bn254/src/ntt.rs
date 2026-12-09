@@ -1,7 +1,7 @@
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::ntt_nr,
+    ntt::interleaved_encode,
     tracing::instrument,
     whir::{
         algebra::ntt::{Polynomials, ReedSolomon},
@@ -61,24 +61,6 @@ impl ReedSolomon<Fr> for RSFr {
 
         let polynomial_length = polynomials.polynomial_length();
         assert!(polynomial_length <= codeword_length);
-        let total_size = num_polynomials * codeword_length;
-
-        let mut result = vec![Fr::ZERO; total_size];
-        let mut column_offset = 0;
-        for segment in polynomials.segments() {
-            let row_width = segment.row_width();
-            let rows_per_buffer = segment.rows_per_buffer();
-            for polynomial in 0..num_polynomials {
-                let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-                let row = polynomial % rows_per_buffer;
-                let start = row * row_width;
-                for column in 0..row_width {
-                    result[(column_offset + column) * num_polynomials + polynomial] =
-                        buffer[start + column];
-                }
-            }
-            column_offset += row_width;
-        }
 
         let mut coset_size = self.next_order(polynomial_length).unwrap();
         while codeword_length % coset_size != 0 {
@@ -86,14 +68,29 @@ impl ReedSolomon<Fr> for RSFr {
         }
         let num_cosets = codeword_length / coset_size;
 
-        let chunk_size = coset_size * num_polynomials;
-        for k in 1..num_cosets {
-            result.copy_within(0..chunk_size, k * chunk_size);
-        }
+        let segments = polynomials.segments();
+        let coefficient = |polynomial: usize, mut column: usize| {
+            for segment in segments {
+                let row_width = segment.row_width();
+                if column < row_width {
+                    let rows_per_buffer = segment.rows_per_buffer();
+                    let row = polynomial % rows_per_buffer;
+                    let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
+                    return buffer[row * row_width + column];
+                }
+                column -= row_width;
+            }
+            // Past the last segment: the zero padding up to the coset size.
+            Fr::ZERO
+        };
 
-        ntt_nr(&mut result, codeword_length, num_cosets);
-
-        Buffer::from(result)
+        Buffer::from(interleaved_encode(
+            num_polynomials,
+            polynomial_length,
+            codeword_length,
+            num_cosets,
+            coefficient,
+        ))
     }
 
     fn generator(&self, codeword_length: usize) -> Fr {

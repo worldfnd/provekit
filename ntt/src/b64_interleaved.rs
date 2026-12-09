@@ -5,7 +5,7 @@ use {
     bn254_multiplier::{montgomery_butterfly, montgomery_butterfly_canonical},
 };
 
-define_ntt!(interleaved_ntt_nr, Fr, b64_kernel, b64_last_kernel);
+define_ntt!(interleaved_ntt_nr, Fr, Fr, b64_kernel, b64_last_kernel);
 
 /// [`crate::ark_interleaved::ntt_nr_ark`] with the whole butterfly, including
 /// the modular addition and subtraction, in one HLA assembly block. Inside the
