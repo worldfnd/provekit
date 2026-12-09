@@ -1,5 +1,5 @@
 use {
-    crate::{define_ntt, extend_roots_table},
+    crate::{define_ntt, extend_roots_table, ENGINE},
     ark_bn254::Fr,
     ark_ff::BigInt,
     bn254_multiplier::{montgomery_butterfly, montgomery_butterfly_canonical},
@@ -12,7 +12,7 @@ define_ntt!(interleaved_ntt_nr, Fr, Fr, b64_kernel, b64_last_kernel);
 /// transform values stay in [0, 2p); the last layer's butterfly returns
 /// canonical values.
 pub fn ntt_nr_b64(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    let new_root = extend_roots_table(codeword_size);
+    let new_root = extend_roots_table(&ENGINE, codeword_size);
     interleaved_ntt_nr(new_root.roots(), values, codeword_size, num_groups)
 }
 

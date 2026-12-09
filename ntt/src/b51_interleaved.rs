@@ -1,5 +1,5 @@
 use {
-    crate::{define_ntt, extend_roots_table},
+    crate::{define_ntt, extend_roots_table, ENGINE},
     ark_bn254::Fr,
     bn254_multiplier::{
         rne,
@@ -19,7 +19,7 @@ define_ntt!(
 );
 
 pub fn ntt_nr_b51(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    let new_root = extend_roots_table(codeword_size);
+    let new_root = extend_roots_table(&ENGINE, codeword_size);
     // SAFETY: `Fr` is `#[repr(transparent)]` over `BigInt<4>`, which is
     // `#[repr(transparent)]` over `[u64; 4]`, so the layouts are identical.
     let (roots, raw): (&[[u64; 4]], &mut [[u64; 4]]) =

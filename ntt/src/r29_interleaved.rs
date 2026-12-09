@@ -15,12 +15,11 @@
 
 pub use bn254_multiplier::r29::{to_r29x4, R29x4};
 use {
-    crate::{define_ntt, extend_roots_table},
+    crate::{define_ntt, extend_roots_table, NTTEngine, Twiddle},
     ark_bn254::Fr,
     ark_ff::AdditiveGroup,
     bn254_multiplier::r29::{self, butterfly},
-    rayon::iter::{IntoParallelRefIterator, ParallelExtend, ParallelIterator},
-    std::sync::{PoisonError, RwLock, RwLockReadGuard},
+    std::sync::{LazyLock, RwLock},
 };
 
 define_ntt!(
@@ -53,45 +52,32 @@ fn write_canonical(x: &mut R29x4) {
     unsafe { core::ptr::from_mut(x).cast::<[[u64; 4]; 4]>().write(out) };
 }
 
-/// The roots of [`extend_roots_table`], each as the `omega` of [`butterfly`]
-/// (see [`twiddle`]). Grown on demand like the roots table, whose prefixes
-/// serve smaller orders.
-static TWIDDLES: RwLock<Vec<[u32; 9]>> = RwLock::new(Vec::new());
+/// The roots table of [`butterfly`]: each root as its `omega`. Grown by
+/// [`extend_roots_table`] from its own entries, without the `Fr` table.
+static TWIDDLES: LazyLock<RwLock<NTTEngine<[u32; 9]>>> =
+    LazyLock::new(|| RwLock::new(NTTEngine::new()));
 
-/// [`TWIDDLES`] with at least `codeword_size / 2` entries.
-fn twiddles(codeword_size: usize) -> RwLockReadGuard<'static, Vec<[u32; 9]>> {
-    let half = codeword_size / 2;
-    let table = TWIDDLES.read().unwrap_or_else(PoisonError::into_inner);
-    if table.len() >= half {
-        return table;
+/// A root as the `omega` of [`butterfly`]: `root * 2^5` in 29-bit limbs. The
+/// Montgomery product of [`butterfly`] divides by `2^261`, ark's by `2^256`;
+/// the factor `2^5` makes up the difference.
+impl Twiddle<4> for [u32; 9] {
+    fn from_root(root: Fr) -> Self {
+        let mut x = root;
+        // Multiply by 2^5 by doubling (a constant factor, not a field
+        // multiplication).
+        for _ in 0..5 {
+            x.double_in_place();
+        }
+        r29::limbs(x.0 .0)
     }
-    drop(table);
-    let mut table = TWIDDLES.write().unwrap_or_else(PoisonError::into_inner);
-    // Another thread may have grown the table meanwhile.
-    let start = table.len();
-    if start < half {
-        let roots = extend_roots_table(codeword_size);
-        table.par_extend(
-            roots.roots()[start..half]
-                .par_iter()
-                .map(|&root| twiddle(root)),
-        );
-    }
-    drop(table);
-    TWIDDLES.read().unwrap_or_else(PoisonError::into_inner)
-}
 
-/// `root * 2^5` in 29-bit limbs. The Montgomery product of [`butterfly`]
-/// divides by `2^261`, ark's by `2^256`; the factor `2^5` makes up the
-/// difference.
-fn twiddle(root: Fr) -> [u32; 9] {
-    let mut x = root;
-    // Multiply by 2^5 by doubling (a constant factor, not a field
-    // multiplication).
-    for _ in 0..5 {
-        x.double_in_place();
+    /// The twiddle of a root `x` is `x 2^261` (`x 2^5` in ark's Montgomery
+    /// form), and the Montgomery product of `x 2^261` and `y 2^261` is
+    /// `x y 2^261`: the twiddle of `x y`. Twiddles are below `p`, as
+    /// [`r29::mul_reduced`] needs.
+    fn mul(twiddles: [Self; 4], factor: Self) -> [Self; 4] {
+        r29::mul_reduced(twiddles, &factor)
     }
-    r29::limbs(x.0 .0)
 }
 
 /// Whether [`ntt_nr_r29x4`] handles `len` values with this
@@ -129,8 +115,8 @@ pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize)
     // A boxed slice fixes the allocation size even if the input Vec had
     // spare capacity that wasn't a whole number of `Fr`s.
     let mut blocks = blocks.into_boxed_slice();
-    let twiddles = twiddles(codeword_size);
-    interleaved_ntt_nr(&twiddles, &mut blocks, codeword_size, num_groups);
+    let twiddles = extend_roots_table(&TWIDDLES, codeword_size);
+    interleaved_ntt_nr(twiddles.roots(), &mut blocks, codeword_size, num_groups);
 
     // SAFETY: the blocks are 8-aligned and the last layer left four
     // canonical field elements at the front of each.

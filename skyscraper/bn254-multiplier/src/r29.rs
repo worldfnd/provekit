@@ -215,6 +215,16 @@ pub const fn limbs(x: [u64; 4]) -> [u32; 9] {
     out
 }
 
+/// Each of the four values of `a` times `b`: the Montgomery product
+/// `a b 2^-261`, reduced to `[0, p)`. All values in normalised 29-bit limbs
+/// (see [`limbs`]), with `a < 2^261` and `b < p`.
+pub fn mul_reduced(a: [[u32; 9]; 4], b: &[u32; 9]) -> [[u32; 9]; 4] {
+    let a: [u32x4; 9] = core::array::from_fn(|k| u32x4::from_array(a.map(|l| l[k])));
+    let b: [u32x4; 9] = core::array::from_fn(|k| u32x4::splat(b[k]));
+    let c = reduce(montgomery_mul(&a, &b));
+    core::array::from_fn(|lane| core::array::from_fn(|k| c[k][lane]))
+}
+
 /// Four 256-bit values (lane `l` from `values[l]`) in 29-bit limbs.
 #[inline(always)]
 pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
@@ -237,43 +247,7 @@ pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
 /// and no division.
 #[inline(always)]
 pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
-    let x = x.0;
-    let mask = u32x4::splat(MASK as u32);
-
-    // r = x - q p, in [0, 2p) (see `quotient_estimate`), in one signed carry
-    // sweep. Limb `k` of `q p` is `q * P29[k] < 2^37`; it is formed from the
-    // 15-bit halves of `P29[k]` so that every product fits 32 bits: with
-    // `a = q (P29[k] >> 15)` and `b = q (P29[k] mod 2^15)`, `q * P29[k] =
-    // (a mod 2^14) 2^15 + b + (a >> 14) 2^29`. The last term belongs to limb
-    // `k + 1`.
-    let q = quotient_estimate(x[8]);
-    let mut r = [u32x4::splat(0); 9];
-    let mut borrow = i32x4::splat(0);
-    let mut above = u32x4::splat(0);
-    seq!(k in 0..8 {
-        let a = q * u32x4::splat((P29[k] >> 15) as u32);
-        let b = q * u32x4::splat((P29[k] & 0x7fff) as u32);
-        let qp = ((a & u32x4::splat(0x3fff)) << 15) + b + above;
-        let v = x[k].cast::<i32>() - qp.cast::<i32>() + borrow;
-        r[k] = v.cast::<u32>() & mask;
-        borrow = v >> 29;
-        above = a >> 14;
-    });
-    // Limb 8 is kept mod 2^29: `r < 2^261`, so the bits above cancel, and
-    // `q * P29[8]` may wrap in 32 bits.
-    let qp = q * u32x4::splat(P29[8] as u32) + above;
-    r[8] = (x[8].cast::<i32>() - qp.cast::<i32>() + borrow).cast::<u32>() & mask;
-
-    // t = r - p; where that borrows out of the top limb (r < p), keep r.
-    let mut t = [u32x4::splat(0); 9];
-    let mut borrow = i32x4::splat(0);
-    seq!(k in 0..9 {
-        let v = r[k].cast::<i32>() - i32x4::splat(P29[k] as i32) + borrow;
-        t[k] = v.cast::<u32>() & mask;
-        borrow = v >> 29;
-    });
-    let keep_r = borrow.cast::<u32>();
-    let c: [u32x4; 9] = core::array::from_fn(|k| t[k] ^ ((r[k] ^ t[k]) & keep_r));
+    let c = reduce(x.0);
 
     // 64-bit limbs, lanes 0 and 1 then lanes 2 and 3: limb `w` takes the
     // 29-bit limbs that overlap its bits. `c < p < 2^254`, so nothing is
@@ -313,6 +287,48 @@ pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
     };
     let ([e0, e1], [e2, e3]) = (elements(lo), elements(hi));
     [e0, e1, e2, e3]
+}
+
+/// The four lanes of `x` reduced to `[0, p)`, in normalised 29-bit limbs.
+/// `x` has normalised limbs and is `< 2^261`.
+#[inline(always)]
+fn reduce(x: [u32x4; 9]) -> [u32x4; 9] {
+    let mask = u32x4::splat(MASK as u32);
+
+    // r = x - q p, in [0, 2p) (see `quotient_estimate`), in one signed carry
+    // sweep. Limb `k` of `q p` is `q * P29[k] < 2^37`; it is formed from the
+    // 15-bit halves of `P29[k]` so that every product fits 32 bits: with
+    // `a = q (P29[k] >> 15)` and `b = q (P29[k] mod 2^15)`, `q * P29[k] =
+    // (a mod 2^14) 2^15 + b + (a >> 14) 2^29`. The last term belongs to limb
+    // `k + 1`.
+    let q = quotient_estimate(x[8]);
+    let mut r = [u32x4::splat(0); 9];
+    let mut borrow = i32x4::splat(0);
+    let mut above = u32x4::splat(0);
+    seq!(k in 0..8 {
+        let a = q * u32x4::splat((P29[k] >> 15) as u32);
+        let b = q * u32x4::splat((P29[k] & 0x7fff) as u32);
+        let qp = ((a & u32x4::splat(0x3fff)) << 15) + b + above;
+        let v = x[k].cast::<i32>() - qp.cast::<i32>() + borrow;
+        r[k] = v.cast::<u32>() & mask;
+        borrow = v >> 29;
+        above = a >> 14;
+    });
+    // Limb 8 is kept mod 2^29: `r < 2^261`, so the bits above cancel, and
+    // `q * P29[8]` may wrap in 32 bits.
+    let qp = q * u32x4::splat(P29[8] as u32) + above;
+    r[8] = (x[8].cast::<i32>() - qp.cast::<i32>() + borrow).cast::<u32>() & mask;
+
+    // t = r - p; where that borrows out of the top limb (r < p), keep r.
+    let mut t = [u32x4::splat(0); 9];
+    let mut borrow = i32x4::splat(0);
+    seq!(k in 0..9 {
+        let v = r[k].cast::<i32>() - i32x4::splat(P29[k] as i32) + borrow;
+        t[k] = v.cast::<u32>() & mask;
+        borrow = v >> 29;
+    });
+    let keep_r = borrow.cast::<u32>();
+    core::array::from_fn(|k| t[k] ^ ((r[k] ^ t[k]) & keep_r))
 }
 
 /// `floor(top / 2^13) * Q_MUL / 2^24`: a `q` with `q p <= V` and `V - q p <
@@ -454,6 +470,16 @@ mod tests {
             omegas in proptest::collection::vec(fr(), 1..=28),
         )| {
             check_butterflies(even, odd, &omegas);
+        });
+    }
+
+    /// `x` in limbs is `x 2^256` (ark's Montgomery form), `y 2^5` in limbs is
+    /// `y 2^261`, so their Montgomery product is `x y 2^256`: `x * y` in limbs.
+    #[test]
+    fn mul_reduced_matches_ark() {
+        proptest!(|(x in proptest::array::uniform4(fr()), y in fr())| {
+            let got = mul_reduced(x.map(|x| limbs(x.0 .0)), &limbs((y * Fr::from(32u64)).0 .0));
+            prop_assert_eq!(got, x.map(|x| limbs((x * y).0 .0)));
         });
     }
 
