@@ -74,67 +74,81 @@ static TWO_P: R29x4 = splat_limbs(p2_limbs());
 
 /// Full 64-bit products of lanes 0 and 1.
 #[inline(always)]
-fn mul_lo(a: u32x4, b: u32x4) -> u64x2 {
+fn mul_lanes01(a: u32x4, b: u32x4) -> u64x2 {
     simd_swizzle!(a, [0, 1]).cast::<u64>() * simd_swizzle!(b, [0, 1]).cast::<u64>()
 }
 
 /// Full 64-bit products of lanes 2 and 3.
 #[inline(always)]
-fn mul_hi(a: u32x4, b: u32x4) -> u64x2 {
+fn mul_lanes23(a: u32x4, b: u32x4) -> u64x2 {
     simd_swizzle!(a, [2, 3]).cast::<u64>() * simd_swizzle!(b, [2, 3]).cast::<u64>()
 }
 
-/// Low 32 bits of the four 64-bit lanes, `lo`'s first.
+/// Low 32 bits of the four 64-bit lanes, `lanes01`'s first.
 #[inline(always)]
-fn narrow(lo: u64x2, hi: u64x2) -> u32x4 {
-    simd_swizzle!(lo.cast::<u32>(), hi.cast::<u32>(), [0, 1, 2, 3])
+fn narrow(lanes01: u64x2, lanes23: u64x2) -> u32x4 {
+    simd_swizzle!(lanes01.cast::<u32>(), lanes23.cast::<u32>(), [0, 1, 2, 3])
 }
 
 /// Four-lane Montgomery product `a * b * 2^-261` (product scanning). The
 /// output has normalised 29-bit limbs and is `< 2p` when `a < 2^261` and
-/// `b < p`. `p` is [`P`], passed in so that the caller decides how it is read.
-// `seq!` unrolls with literal `k` and `i`: the guards and indices are
-// constants, and the branches they rule out index out of bounds.
-#[allow(
-    clippy::eq_op,
-    clippy::identity_op,
-    clippy::nonminimal_bool,
-    clippy::out_of_bounds_indexing
-)]
+/// `b < p`.
 #[inline(always)]
-fn montgomery_mul(a: &R29x4, b: &R29x4, p: &R29x4) -> R29x4 {
-    let z = u64x2::splat(0);
-    let mask32 = u32x4::splat(MASK as u32);
+fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
+    // `P` is read through `read_volatile` so that LLVM cannot see that its
+    // limbs are zero-extended 32-bit values. Otherwise, on wasm, it folds the
+    // zero-extension into them (and hoists it out of the NTT's loops) and
+    // emits `i64x2.mul` instead of `i64x2.extmul_*_u32x4`; `i64x2.mul` has no
+    // NEON instruction and makes the whole NTT about 3x slower.
+    //
+    // SAFETY: `P` is a valid, aligned static that is only read.
+    let p: R29x4 = unsafe { core::ptr::read_volatile(&P) };
+    let mask = u32x4::splat(MASK as u32);
     let mmul = u32x4::splat((1u32 << 28) - 1);
     let mut m = [u32x4::splat(0); 9];
     let mut out = [u32x4::splat(0); 9];
-    let mut carry = [z, z];
-    seq!(k in 0..17 {
-        let mut acc = carry;
-        seq!(i in 0..9 {
-            if k >= i && k - i < 9 {
-                acc[0] += mul_lo(a[i], b[k - i]);
-                acc[1] += mul_hi(a[i], b[k - i]);
-            }
-        });
-        seq!(i in 0..9 {
-            if i < k && k - i < 9 {
-                acc[0] += mul_lo(m[i], p[k - i]);
-                acc[1] += mul_hi(m[i], p[k - i]);
-            }
-        });
-        if k < 9 {
-            // m = -t * p^-1 mod 2^29 with p^-1 = -(1 + 2^28) mod 2^29, i.e.
-            // m = t * (2^28 - 1), on the narrowed low halves.
-            m[k] = (narrow(acc[0], acc[1]) * mmul) & mask32;
-            acc[0] += mul_lo(m[k], p[0]);
-            acc[1] += mul_hi(m[k], p[0]);
-        } else {
-            out[k - 9] = narrow(acc[0], acc[1]) & mask32;
+    // One column of `a b + m p` plus what the column below carries: lanes 0
+    // and 1, then lanes 2 and 3. Each `zip` pairs limbs from either end, so
+    // that every pair lands in the column.
+    let mut acc = [u64x2::splat(0); 2];
+    // Column `k` takes limbs 0 to `k` of either operand. `m[k]` is not
+    // chosen yet: the second `zip` stops before `p[0]`.
+    // FIPS approach
+    seq!(k in 0..9 {
+        for (&x, &y) in a[..=k].iter().zip(b[..=k].iter().rev()) {
+            acc[0] += mul_lanes01(x, y);
+            acc[1] += mul_lanes23(x, y);
         }
-        carry = [acc[0] >> 29, acc[1] >> 29];
+        for (&x, &y) in m[..k].iter().zip(p[..=k].iter().rev()) {
+            acc[0] += mul_lanes01(x, y);
+            acc[1] += mul_lanes23(x, y);
+        }
+        // m = -t * p^-1 mod 2^29 with p^-1 = -(1 + 2^28) mod 2^29, i.e.
+        // m = t * (2^28 - 1), on the narrowed low halves: it clears the
+        // column's low 29 bits.
+        m[k] = (narrow(acc[0], acc[1]) * mmul) & mask;
+        acc[0] += mul_lanes01(m[k], p[0]);
+        acc[1] += mul_lanes23(m[k], p[0]);
+        acc = [acc[0] >> 29, acc[1] >> 29];
     });
-    out[8] = narrow(carry[0], carry[1]);
+    // Column `9 + j` takes limbs `j + 1` to 8 of either operand; its low 29
+    // bits are limb `j` of the result.
+    seq!(J in 0..8 {
+        // A variable, not `seq!`'s literal: clippy reads `0 + 1` as a no-op.
+        let j = J;
+        for (&x, &y) in a[j + 1..].iter().zip(b[j + 1..].iter().rev()) {
+            acc[0] += mul_lanes01(x, y);
+            acc[1] += mul_lanes23(x, y);
+        }
+        for (&x, &y) in m[j + 1..].iter().zip(p[j + 1..].iter().rev()) {
+            acc[0] += mul_lanes01(x, y);
+            acc[1] += mul_lanes23(x, y);
+        }
+        out[j] = narrow(acc[0], acc[1]) & mask;
+        acc = [acc[0] >> 29, acc[1] >> 29];
+    });
+    // What column 16 carries out is limb 8.
+    out[8] = narrow(acc[0], acc[1]);
     out
 }
 
@@ -145,37 +159,32 @@ fn montgomery_mul(a: &R29x4, b: &R29x4, p: &R29x4) -> R29x4 {
 /// so `f` is ark's Montgomery product of `odd` and `omega / 2^5`. No modular
 /// reduction: each output exceeds `even` by less than `2p`, so values stay
 /// below `2^261` for up to 84 layers from canonical inputs.
-// `seq!` unrolls with literal `k`: `s[0 + 1]` and the like.
-#[allow(clippy::identity_op)]
 #[inline(always)]
 pub fn butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
-    // `p` and the splatted twiddle are read through `read_volatile` so that
-    // LLVM cannot see that they are zero-extended 32-bit values. Otherwise,
-    // on wasm, it folds the zero-extension into them (and hoists it out of
-    // the NTT's loops) and emits `i64x2.mul` instead of
-    // `i64x2.extmul_*_u32x4`; `i64x2.mul` has no NEON instruction and makes
-    // the whole NTT about 3x slower.
-    //
-    // SAFETY: `P` is a valid, aligned static that is only read.
-    let p: R29x4 = unsafe { core::ptr::read_volatile(&P) };
+    // The splatted twiddle is read through `read_volatile`, as
+    // `montgomery_mul` reads `P`: LLVM must not see that its lanes are
+    // zero-extended 32-bit values.
     let w: R29x4 = core::array::from_fn(|k| u32x4::splat(omega[k]));
     // SAFETY: `w` is a live local, valid and aligned for reads.
     let w: R29x4 = unsafe { core::ptr::read_volatile(&w) };
-    let f = montgomery_mul(odd, &w, &p);
+    let f = montgomery_mul(odd, &w);
     let mask = u32x4::splat(MASK as u32);
     let mut s = [u32x4::splat(0); 9];
     let mut d = [u32x4::splat(0); 9];
-    seq!(k in 0..9 {
-        s[k] = even[k] + f[k];
-        d[k] = even[k] + TWO_P[k] - f[k];
-    });
+    let mut carry = u32x4::splat(0);
+    let mut borrow = u32x4::splat(0);
     seq!(k in 0..8 {
-        s[k + 1] += s[k] >> 29;
+        s[k] = even[k] + f[k] + carry;
+        carry = s[k] >> 29;
         s[k] &= mask;
+        d[k] = even[k] + TWO_P[k] - f[k] + borrow;
         // `d` limbs may be negative: an arithmetic shift carries the borrow.
-        d[k + 1] += (d[k].cast::<i32>() >> 29).cast::<u32>();
+        borrow = (d[k].cast::<i32>() >> 29).cast::<u32>();
         d[k] &= mask;
     });
+    // The top limb keeps what it is carried: values stay below `2^261`.
+    s[8] = even[8] + f[8] + carry;
+    d[8] = even[8] + TWO_P[8] - f[8] + borrow;
     *even = s;
     *odd = d;
 }
@@ -212,8 +221,6 @@ pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
 ///
 /// All four lanes at once and in 32-bit lanes throughout: no 64-bit products
 /// and no division.
-// `seq!` unrolls the first sweep: what it carries out of limb 8 is unused.
-#[allow(unused_assignments)]
 #[inline(always)]
 pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
     let mask = u32x4::splat(MASK as u32);
@@ -223,12 +230,12 @@ pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
     // 15-bit halves of `P29[k]` so that every product fits 32 bits: with
     // `a = q (P29[k] >> 15)` and `b = q (P29[k] mod 2^15)`, `q * P29[k] =
     // (a mod 2^14) 2^15 + b + (a >> 14) 2^29`. The last term belongs to limb
-    // `k + 1`. Limb 8 is kept mod 2^29: `r < 2^261`, so the bits above cancel.
+    // `k + 1`.
     let q = quotient_estimate(x[8]);
     let mut r = [u32x4::splat(0); 9];
     let mut borrow = i32x4::splat(0);
     let mut above = u32x4::splat(0);
-    seq!(k in 0..9 {
+    seq!(k in 0..8 {
         let a = q * u32x4::splat((P29[k] >> 15) as u32);
         let b = q * u32x4::splat((P29[k] & 0x7fff) as u32);
         let qp = ((a & u32x4::splat(0x3fff)) << 15) + b + above;
@@ -237,6 +244,10 @@ pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
         borrow = v >> 29;
         above = a >> 14;
     });
+    // Limb 8 is kept mod 2^29: `r < 2^261`, so the bits above cancel, and
+    // `q * P29[8]` may wrap in 32 bits.
+    let qp = q * u32x4::splat(P29[8] as u32) + above;
+    r[8] = (x[8].cast::<i32>() - qp.cast::<i32>() + borrow).cast::<u32>() & mask;
 
     // t = r - p; where that borrows out of the top limb (r < p), keep r.
     let mut t = [u32x4::splat(0); 9];
