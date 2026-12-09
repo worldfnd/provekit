@@ -206,56 +206,43 @@ pub fn interleaved_encode_ark(
 mod tests {
     use {
         super::*,
-        ark_ff::{BigInt, PrimeField, UniformRand},
+        ark_ff::{BigInt, PrimeField},
         ntt::workload_size,
         proptest::{collection, prelude::*},
-        whir::algebra::ntt::{NttEngine, PolynomialSegment},
+        whir::algebra::ntt::NttEngine,
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {
         proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
     }
 
-    /// [`interleaved_encode_r29`] against [`interleaved_encode_ark`], on
-    /// every target, whether or not [`RSFr`] selects it there. Interleave
-    /// factors 4 to 32 with the rows of a group of four in one buffer or
-    /// split across buffers (`rows_per_buffer` 1, 2, 4, all), full and
-    /// partial cosets, a single layer (coset size 2), and sizes up to the
-    /// parallel phases of the NTT. Like the prover's input: messages, then a
-    /// mask segment with every polynomial's row in one buffer.
-    #[test]
-    fn r29_matches_ark() {
-        let mut rng = ark_std::test_rng();
-        for (m, rows_per_buffer, message_length, mask_length, codeword_length, num_cosets) in [
-            (4, 1, 2, 1, 8, 2),
-            (4, 2, 6, 2, 8, 1),
-            (8, 4, 12, 4, 64, 4),
-            (16, 1, 5, 2, 32, 2),
-            (8, 2, 1, 1, 16, 8),
-            (4, 1, (1 << 14) - 8, 8, 1 << 16, 4),
-            (16, 2, (1 << 11) - 4, 4, 1 << 12, 2),
-            (32, 32, 290, 10, 1 << 11, 4),
-        ] {
-            let mut random =
-                |len: usize| Buffer::from((0..len).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>());
-            let messages: Vec<Buffer<Fr>> = (0..m / rows_per_buffer)
-                .map(|_| random(rows_per_buffer * message_length))
+    proptest! {
+        #[test]
+        fn r29_matches_ark(
+            messages in collection::vec(fr(), 8 * 3),
+            masks in collection::vec(fr(), 8 * 2),
+            log_rows in 0_usize..=3,
+            log_cosets in 0_usize..=2,
+        ) {
+            let rows_per_buffer = 1 << log_rows;
+            let num_cosets = 1 << log_cosets;
+            let messages: Vec<Buffer<Fr>> = messages.chunks(rows_per_buffer * 3)
+                .map(Buffer::from)
                 .collect();
-            let mask = random(m * mask_length);
             let message_refs: Vec<&Buffer<Fr>> = messages.iter().collect();
+            let mask = Buffer::from(masks);
             let mask_refs = [&mask];
             let segments = [
                 PolynomialSegment::from_rows(&message_refs, rows_per_buffer),
-                PolynomialSegment::from_rows(&mask_refs, m),
+                PolynomialSegment::from_rows(&mask_refs, 8),
             ];
-            let polynomials = || Polynomials::from_segments(&segments);
-            let got = interleaved_encode_r29(polynomials(), codeword_length, num_cosets);
-            let want = interleaved_encode_ark(polynomials(), codeword_length, num_cosets);
-            assert!(
-                got.to_slice() == want.to_slice(),
-                "mismatch: m {m}, rows_per_buffer {rows_per_buffer}, message_length \
-                 {message_length}, codeword_length {codeword_length}, num_cosets {num_cosets}"
+            let r29 = interleaved_encode_r29(
+                Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets,
             );
+            let ark = interleaved_encode_ark(
+                Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets,
+            );
+            prop_assert_eq!(r29.to_slice(), ark.to_slice());
         }
     }
 

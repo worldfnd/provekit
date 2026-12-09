@@ -248,8 +248,10 @@ mod tests {
     use {
         super::{init_roots_reverse_ordered, reverse_order},
         crate::{
+            ark_interleaved::ntt_nr_ark,
             ntt::{intt_rn, NTTEngine},
             ntt_nr,
+            r29_interleaved::{ntt_nr_r29x4, to_r29x4},
         },
         ark_bn254::Fr,
         ark_ff::BigInt,
@@ -395,6 +397,27 @@ mod tests {
             ntt_nr(&mut ntt, rows.get(),1);
             prop_assert!(double_transposed == ntt);
 
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn r29_matches_ark(
+            (rows, _columns, values) in interleaving_strategy(3_usize..=15)
+                .prop_filter("R29 needs at least two rows and four columns", |(rows, columns, _)| {
+                    rows.get() >= 2 && columns.get() >= 4
+                }),
+            log_groups in 0_usize..=14,
+        ) {
+            let n = rows.get();
+            let groups = 1 << log_groups.min(n.ilog2() as usize - 1);
+            let blocks = values.0.chunks_exact(4)
+                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
+                .collect();
+            let packed = ntt_nr_r29x4(blocks, n, groups);
+            let mut ark = values.0;
+            ntt_nr_ark(&mut ark, n, groups);
+            prop_assert!(packed == ark);
         }
     }
 

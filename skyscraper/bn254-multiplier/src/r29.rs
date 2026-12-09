@@ -333,82 +333,132 @@ mod tests {
     use {
         super::*,
         ark_bn254::Fr,
-        ark_ff::{AdditiveGroup, BigInt, Field, PrimeField},
+        ark_ff::{AdditiveGroup, BigInt, Field},
+        primitive_types::U512,
         proptest::prelude::*,
     };
 
+    fn integer(limbs: [u32; 9]) -> U512 {
+        limbs
+            .iter()
+            .rev()
+            .fold(U512::zero(), |acc, &x| (acc << 29) + U512::from(x))
+    }
+
+    fn modulus() -> U512 {
+        let [a, b, c, d] = U64_P;
+        U512([a, b, c, d, 0, 0, 0, 0])
+    }
+
+    fn raw_limbs(x: U512) -> [u32; 9] {
+        core::array::from_fn(|k| (x >> (29 * k)).low_u32() & MASK as u32)
+    }
+
+    fn packed(lanes: [[u32; 9]; 4]) -> R29x4 {
+        R29x4(core::array::from_fn(|k| {
+            u32x4::from_array(lanes.map(|l| l[k]))
+        }))
+    }
+
+    fn values(x: &R29x4) -> [U512; 4] {
+        let limbs = x.0;
+        core::array::from_fn(|lane| {
+            let l = core::array::from_fn(|k| limbs[k][lane]);
+            assert!(
+                l.iter().all(|&v| u64::from(v) <= MASK),
+                "unnormalised limbs: {l:?}"
+            );
+            integer(l)
+        })
+    }
+
+    fn reduce(limbs: [u32; 9]) -> [u64; 4] {
+        let reduced = integer(limbs) % modulus();
+        reduced.0[..4].try_into().unwrap()
+    }
+
     fn fr() -> impl Strategy<Value = Fr> {
-        proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
+        prop_oneof![
+            Just(Fr::ZERO),
+            Just(Fr::ONE),
+            Just(-Fr::ONE),
+            proptest::array::uniform4(any::<u64>()).prop_map(|x| Fr::new(BigInt(x))),
+        ]
     }
 
-    /// `omega * 2^5` in limbs, as the NTT passes it.
-    fn twiddle(omega: Fr) -> [u32; 9] {
-        limbs((omega * Fr::from(32u64)).0 .0)
+    fn limbs_case() -> impl Strategy<Value = [u32; 9]> {
+        proptest::array::uniform9(0u32..1 << 29)
     }
 
-    fn lanes(x: [Fr; 4]) -> R29x4 {
-        to_r29x4(x.map(|v| v.0 .0))
-    }
-
-    fn fields(x: &R29x4) -> [Fr; 4] {
-        canonical(x).map(|v| Fr::new_unchecked(BigInt(v)))
-    }
-
-    /// `layers` butterflies in a row, each lane's outputs fed back in, against
-    /// ark. Exercises the slack the NTT accumulates between layers.
-    fn check(even: [Fr; 4], odd: [Fr; 4], omegas: &[Fr]) {
-        let (mut e, mut o) = (lanes(even), lanes(odd));
-        let (mut want_e, mut want_o) = (even, odd);
+    fn check_butterflies(even: [[u32; 9]; 4], odd: [[u32; 9]; 4], omegas: &[Fr]) {
+        let (mut e, mut o) = (packed(even), packed(odd));
+        let mut bound = values(&e);
+        let [mut want_e, mut want_o] =
+            [even, odd].map(|lanes| lanes.map(|l| Fr::new_unchecked(BigInt(reduce(l)))));
+        let two_p = modulus() * 2;
+        let radix = U512::one() << 261;
         for &omega in omegas {
-            butterfly(&mut e, &mut o, &twiddle(omega));
-            for l in 0..4 {
-                let f = omega * want_o[l];
-                (want_e[l], want_o[l]) = (want_e[l] + f, want_e[l] - f);
+            let before = values(&e);
+            butterfly(&mut e, &mut o, &limbs((omega * Fr::from(32u64)).0 .0));
+            let (raw_e, raw_o) = (values(&e), values(&o));
+            for lane in 0..4 {
+                let f = omega * want_o[lane];
+                (want_e[lane], want_o[lane]) = (want_e[lane] + f, want_e[lane] - f);
+                bound[lane] += two_p;
+                assert!(bound[lane] < radix);
+                assert!(raw_e[lane] >= before[lane] && raw_e[lane] < before[lane] + two_p);
+                assert_eq!(raw_e[lane] + raw_o[lane], before[lane] * 2 + two_p);
+                assert!(raw_e[lane] <= bound[lane] && raw_o[lane] <= bound[lane]);
+            }
+            assert_eq!(canonical(&e).map(|v| Fr::new_unchecked(BigInt(v))), want_e);
+            assert_eq!(canonical(&o).map(|v| Fr::new_unchecked(BigInt(v))), want_o);
+        }
+    }
+
+    #[test]
+    fn butterfly_matches_ark() {
+        let p = modulus();
+        // Each layer adds at most 2p to the even input. Leave room for 28
+        // layers, including when starting with unreduced representatives.
+        let limit = (U512::one() << 261) - p * 56;
+        for layers in [1, 28] {
+            let max_input = (U512::one() << 261) - p * (2 * layers) - 1;
+            let boundaries = [
+                U512::zero(),
+                U512::one(),
+                p - 1,
+                p,
+                p + 1,
+                p * 2 - 1,
+                p * 2,
+                U512::from(MASK),
+                U512::from(MASK + 1),
+                max_input,
+            ];
+            for i in 0..boundaries.len() {
+                let even = core::array::from_fn(|lane| {
+                    raw_limbs(boundaries[(i + lane) % boundaries.len()])
+                });
+                let odd = core::array::from_fn(|lane| {
+                    raw_limbs(boundaries[(i + 3 - lane) % boundaries.len()])
+                });
+                for omega in [Fr::ZERO, Fr::ONE, -Fr::ONE] {
+                    check_butterflies(even, odd, &vec![omega; layers]);
+                }
             }
         }
-        assert_eq!(fields(&e), want_e);
-        assert_eq!(fields(&o), want_o);
-    }
-
-    proptest! {
-        #[test]
-        fn butterfly_matches_ark(
-            even in proptest::array::uniform4(fr()),
-            odd in proptest::array::uniform4(fr()),
-            omega in fr(),
-        ) {
-            check(even, odd, &[omega]);
-        }
-
-        #[test]
-        fn butterfly_chain_matches_ark(
-            even in proptest::array::uniform4(fr()),
-            odd in proptest::array::uniform4(fr()),
+        let input = || limbs_case().prop_map(move |l| raw_limbs(integer(l) % limit));
+        proptest!(|(
+            even in proptest::array::uniform4(input()),
+            odd in proptest::array::uniform4(input()),
             omegas in proptest::collection::vec(fr(), 1..=28),
-        ) {
-            check(even, odd, &omegas);
-        }
+        )| {
+            check_butterflies(even, odd, &omegas);
+        });
     }
 
-    /// The largest values the NTT can reach: `p - 1` inputs and twiddle, 28
-    /// layers (the largest order `RSFr` supports is `2^28`).
-    #[test]
-    fn butterfly_chain_worst_case() {
-        let max = -Fr::ONE;
-        check([max; 4], [max; 4], &[max; 28]);
-        check([Fr::ZERO; 4], [max; 4], &[max; 28]);
-    }
-
-    #[test]
-    fn canonical_round_trip() {
-        let values = [Fr::ZERO, Fr::ONE, -Fr::ONE, Fr::from(2u64).double()];
-        assert_eq!(fields(&lanes(values)), values);
-    }
-
-    /// The two bounds of `quotient_estimate` for every top limb, at the
-    /// smallest and largest value with each `top >> 13` (the estimate only
-    /// sees those bits): `q (P29[8] + 1) <= top` keeps `q p` below the
-    /// value, `top < (q + 2) P29[8]` keeps the remainder below `2p`.
+    /// Exhaust every bucket seen by the estimate, at its lower and upper
+    /// endpoints. These inequalities give q p <= x and x - q p < 2p.
     #[test]
     fn quotient_estimate_bounds() {
         for h in 0..1u32 << 16 {
@@ -420,61 +470,34 @@ mod tests {
         }
     }
 
-    /// `x mod p` in 29-bit limbs, by Horner's rule in `Fr`.
-    fn reduce(l: [u32; 9]) -> [u64; 4] {
-        let base = Fr::from(1u64 << 29);
-        let v = l
-            .iter()
-            .rev()
-            .fold(Fr::ZERO, |acc, &x| acc * base + Fr::from(x));
-        v.into_bigint().0
-    }
-
-    /// `k p - 1`, `k p` and `k p + 1` in normalised limbs, for every `k`
-    /// that keeps them below `2^261`.
-    fn multiples_of_p() -> Vec<[u32; 9]> {
-        let mut out = Vec::new();
-        for k in 0..=170u64 {
-            for delta in [-1i64, 0, 1] {
-                let mut l = [0u32; 9];
-                let mut c = delta;
-                for (i, limb) in l.iter_mut().enumerate() {
-                    let v = (k * P29[i]) as i64 + c;
-                    *limb = (v & MASK as i64) as u32;
-                    c = v >> 29;
-                }
-                if c == 0 && (k, delta) != (0, -1) {
-                    out.push(l);
-                }
+    #[test]
+    fn canonical_matches_reference() {
+        let check = |lanes: [[u32; 9]; 4]| {
+            assert_eq!(canonical(&packed(lanes)), lanes.map(reduce));
+        };
+        let limit = U512::one() << 261;
+        let p = modulus();
+        let mut cases = vec![[0; 9], [MASK as u32; 9]];
+        for k in 0..=(limit / p).low_u64() {
+            let multiple = p * k;
+            if !multiple.is_zero() {
+                cases.push(raw_limbs(multiple - 1));
+            }
+            cases.push(raw_limbs(multiple));
+            if multiple + 1 < limit {
+                cases.push(raw_limbs(multiple + 1));
             }
         }
-        out
-    }
-
-    fn limbs_case() -> impl Strategy<Value = [u32; 9]> {
-        proptest::array::uniform9(0u32..1 << 29)
-    }
-
-    proptest! {
-        /// Any value below `2^261`, not only what the butterflies produce.
-        #[test]
-        fn canonical_matches_reference(lanes in proptest::array::uniform4(limbs_case())) {
-            let x = R29x4(core::array::from_fn(|k| u32x4::from_array(lanes.map(|l| l[k]))));
-            prop_assert_eq!(canonical(&x), lanes.map(reduce));
+        // Carry and borrow boundaries between limbs, in addition to kp +/- 1.
+        for bit in (29..261).step_by(29) {
+            let power = U512::one() << bit;
+            cases.extend([power - 1, power, power + 1].map(raw_limbs));
         }
-    }
-
-    /// Around every multiple of `p` up to `2^261`, and `2^261 - 1`.
-    #[test]
-    fn canonical_at_multiples_of_p() {
-        let mut cases = multiples_of_p();
-        cases.push([(1 << 29) - 1; 9]);
         for chunk in cases.chunks(4) {
-            let lanes: [[u32; 9]; 4] = core::array::from_fn(|l| chunk[l % chunk.len()]);
-            let x = R29x4(core::array::from_fn(|k| {
-                u32x4::from_array(lanes.map(|l| l[k]))
-            }));
-            assert_eq!(canonical(&x), lanes.map(reduce));
+            check(core::array::from_fn(|lane| chunk[lane % chunk.len()]));
         }
+        proptest!(|(lanes in proptest::array::uniform4(limbs_case()))| {
+            check(lanes);
+        });
     }
 }
