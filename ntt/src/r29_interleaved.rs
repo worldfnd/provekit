@@ -6,25 +6,28 @@
 //! to canonical field elements (see `last_butterfly`).
 //!
 //! Only for an interleave factor `m = len / codeword_size` that is a power of
-//! two of at least 4 (see `supported`). Every butterfly then pairs whole
+//! two of at least 4 (see [`supported`]). Every butterfly then pairs whole
 //! `R29x4`s, since partners are a multiple of `m` elements apart, and the
 //! four lanes of an `R29x4` share its twiddle.
+//!
+//! [`ntt_nr_r29`] takes and returns `Fr`s. [`ntt_nr_r29x4`] takes `R29x4`s
+//! that the caller converted while gathering them, and returns the elements
+//! as `[u64; 4]` in the caller's allocation.
 
+pub use bn254_multiplier::r29::{to_r29x4, R29x4};
 use {
     crate::{define_ntt, extend_roots_table},
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, BigInt},
-    bn254_multiplier::r29::{self, butterfly, R29x4},
+    bn254_multiplier::r29::{self, butterfly},
     rayon::{
         iter::{
-            IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator,
-            ParallelExtend, ParallelIterator,
+            IndexedParallelIterator, IntoParallelRefIterator, ParallelExtend, ParallelIterator,
         },
         slice::{ParallelSlice, ParallelSliceMut},
     },
     std::{
         array,
-        mem::MaybeUninit,
         sync::{PoisonError, RwLock, RwLockReadGuard},
     },
 };
@@ -41,7 +44,7 @@ define_ntt!(
 /// canonical field elements written over the front of its own `R29x4` (128
 /// of its 144 bytes). The last layer reads every `R29x4` once, in this
 /// butterfly, so nothing reads the overwritten limbs; [`ntt_nr_r29`] and
-/// [`interleaved_encode_r29`] pick the field elements up from there.
+/// [`ntt_nr_r29x4`] pick the field elements up from there.
 #[inline(always)]
 fn last_butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
     butterfly(even, odd, omega);
@@ -49,13 +52,14 @@ fn last_butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
     write_canonical(odd);
 }
 
-/// Writes the canonical field elements of `x` over its first 128 bytes.
+/// Writes the canonical field elements of `x`, in Montgomery form as
+/// `[u64; 4]`, over its first 128 bytes.
 #[inline(always)]
 fn write_canonical(x: &mut R29x4) {
-    let out = r29::canonical(x).map(|v| Fr::new_unchecked(BigInt(v)));
-    // SAFETY: `[Fr; 4]` (128 bytes, 8-aligned) fits in the 144 bytes of the
-    // 16-aligned `x`. Any bytes are a valid `R29x4`, so `x` stays valid.
-    unsafe { core::ptr::from_mut(x).cast::<[Fr; 4]>().write(out) };
+    let out = r29::canonical(x);
+    // SAFETY: `[[u64; 4]; 4]` (128 bytes, 8-aligned) fits in the 144 bytes of
+    // the 16-aligned `x`. Any bytes are a valid `R29x4`, so `x` stays valid.
+    unsafe { core::ptr::from_mut(x).cast::<[[u64; 4]; 4]>().write(out) };
 }
 
 /// The roots of [`extend_roots_table`], each as the `omega` of [`butterfly`]
@@ -99,11 +103,11 @@ fn twiddle(root: Fr) -> [u32; 9] {
     r29::limbs(x.0 .0)
 }
 
-/// Whether [`ntt_nr_r29`] handles `len` values with this `codeword_size` and
-/// `num_groups`: both powers of two, at least one layer (`num_groups <
-/// codeword_size`, since the last layer leaves the output in canonical form),
-/// and an interleave factor `len / codeword_size` that is a power of two of
-/// at least 4.
+/// Whether [`ntt_nr_r29`] and [`ntt_nr_r29x4`] handle `len` values with this
+/// `codeword_size` and `num_groups`: both powers of two, at least one layer
+/// (`num_groups < codeword_size`, since the last layer leaves the output in
+/// canonical form), and an interleave factor `len / codeword_size` that is a
+/// power of two of at least 4.
 pub fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
     codeword_size.is_power_of_two()
         && num_groups.is_power_of_two()
@@ -136,96 +140,71 @@ pub fn ntt_nr_r29(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
         .par_chunks_exact_mut(4)
         .zip(blocks.par_iter())
         .for_each(|(out, x)| {
-            // SAFETY: the last layer left four `Fr` at the front of every
-            // `R29x4` (see `last_butterfly`); `x` is 16-aligned.
-            out.copy_from_slice(unsafe { &*core::ptr::from_ref(x).cast::<[Fr; 4]>() });
+            // SAFETY: the last layer left four `[u64; 4]` at the front of
+            // every `R29x4` (see `last_butterfly`); `x` is 16-aligned.
+            let elements = unsafe { &*core::ptr::from_ref(x).cast::<[[u64; 4]; 4]>() };
+            for (out, &v) in out.iter_mut().zip(elements) {
+                *out = Fr::new_unchecked(BigInt(v));
+            }
         });
 }
 
-/// Interleaved Reed-Solomon encoding of `num_polynomials` polynomials of
-/// `polynomial_length` coefficients each into codewords of `codeword_length`,
-/// in a single buffer.
+/// [`ntt_nr_r29`] on `R29x4`s the caller wrote into `buffer`, with the
+/// output left in `buffer`: its `len` field elements, canonical and in
+/// Montgomery form (as [`Fr::new_unchecked`] takes them), as `[u64; 4]`.
 ///
-/// The result of filling `values[column * num_polynomials + polynomial] =
-/// coefficient(polynomial, column)` for `column < polynomial_length` (zero up
-/// to the coset size `codeword_length / num_cosets`), copying the first coset
-/// into the other `num_cosets - 1`, and running [`crate::ntt_nr`] on that.
+/// The `len / 4` `R29x4`s start at the first 16-aligned address of
+/// `buffer`'s allocation (`buffer` itself is empty). They take 9/8 of the
+/// output's bytes, so `buffer` needs a capacity of `len / 8 * 9 + 1`: the
+/// spare element covers the move up to the 16-byte alignment of `R29x4`,
+/// since `Vec<[u64; 4]>` only guarantees 8. The last layer leaves each
+/// `R29x4`'s elements at its front, and one serial move closes the 16-byte
+/// gaps after them.
 ///
-/// One buffer serves the whole encode, sized for the limb form (9/8 of the
-/// codeword). The coefficients are converted to limbs as they are gathered
-/// and the NTT runs on the `R29x4`s; its last layer leaves each `R29x4`'s
-/// canonical elements at its front. One serial move closes the 16-byte gaps
-/// after them, and the buffer is shrunk to the codeword and returned.
+/// # Safety
+///
+/// Every one of the `len / 4` `R29x4`s must have been written.
 ///
 /// # Panics
 ///
-/// When the shape is not `supported`.
-pub fn interleaved_encode_r29(
-    num_polynomials: usize,
-    polynomial_length: usize,
-    codeword_length: usize,
-    num_cosets: usize,
-    coefficient: impl Fn(usize, usize) -> Fr + Sync,
-) -> Vec<Fr> {
-    let m = num_polynomials;
-    let len = m * codeword_length;
+/// When the shape is not [`supported`], `buffer` is not empty or its
+/// capacity is too small.
+pub unsafe fn ntt_nr_r29x4(
+    mut buffer: Vec<[u64; 4]>,
+    len: usize,
+    codeword_size: usize,
+    num_groups: usize,
+) -> Vec<[u64; 4]> {
     assert!(
-        supported(len, codeword_length, num_cosets),
-        "r29 encode needs a number of polynomials that is a power of two of at least 4: \
-         num_polynomials {m}, codeword_length {codeword_length}, num_cosets {num_cosets}"
+        supported(len, codeword_size, num_groups),
+        "r29 NTT needs an interleave factor that is a power of two of at least 4: len {len}, \
+         codeword_size {codeword_size}, num_groups {num_groups}"
     );
-    let coset_size = codeword_length / num_cosets;
-    debug_assert!(polynomial_length <= coset_size);
+    assert!(buffer.is_empty(), "the `R29x4`s are in the spare capacity");
     let num_blocks = len / 4;
-    let coset_blocks = coset_size * m / 4;
-
-    // The `R29x4`s take 9/8 of the codeword's bytes. `Vec<Fr>` only
-    // guarantees 8-byte alignment, so one spare element covers moving their
-    // start up to the 16-byte alignment of `R29x4`.
-    let mut out: Vec<Fr> = Vec::with_capacity(len / 8 * 9 + 1);
-    let base = out.as_mut_ptr().cast::<u8>();
+    let base = buffer.as_mut_ptr().cast::<u8>();
     let offset = base.align_offset(align_of::<R29x4>());
-    debug_assert!(offset + num_blocks * size_of::<R29x4>() <= out.capacity() * size_of::<Fr>());
+    assert!(
+        offset + num_blocks * size_of::<R29x4>() <= buffer.capacity() * size_of::<[u64; 4]>(),
+        "capacity {} too small for {num_blocks} `R29x4`s",
+        buffer.capacity()
+    );
     // SAFETY: the range is inside the allocation (checked above) and aligned
-    // for `R29x4`; `MaybeUninit` needs no initialised contents.
-    let blocks: &mut [MaybeUninit<R29x4>] =
+    // for `R29x4`, and the caller wrote every `R29x4` in it.
+    let blocks: &mut [R29x4] =
         unsafe { core::slice::from_raw_parts_mut(base.add(offset).cast(), num_blocks) };
 
-    // The first coset: `polynomial_length` columns of coefficients, then
-    // zeros. `m` is a multiple of 4, so the four lanes of an `R29x4` are
-    // four polynomials of one column.
-    let (coefficients, padding) = blocks[..coset_blocks].split_at_mut(polynomial_length * m / 4);
-    coefficients
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(b, slot)| {
-            let (column, polynomial) = (4 * b / m, 4 * b % m);
-            slot.write(r29::to_r29x4(array::from_fn(|lane| {
-                coefficient(polynomial + lane, column).0 .0
-            })));
-        });
-    let zero = r29::to_r29x4([Fr::ZERO.0 .0; 4]);
-    padding.par_iter_mut().for_each(|slot| {
-        slot.write(zero);
-    });
-    for k in 1..num_cosets {
-        blocks.copy_within(0..coset_blocks, k * coset_blocks);
-    }
-    // SAFETY: every `R29x4` was written: the first coset above, the others
-    // by the copies.
-    let blocks = unsafe { &mut *(blocks as *mut [MaybeUninit<R29x4>] as *mut [R29x4]) };
-
-    let twiddles = twiddles(codeword_length);
-    interleaved_ntt_nr(&twiddles, blocks, codeword_length, num_cosets);
+    let twiddles = twiddles(codeword_size);
+    interleaved_ntt_nr(&twiddles, blocks, codeword_size, num_groups);
 
     // SAFETY: the `R29x4`s span `offset + num_blocks * 144` bytes of the
     // allocation from `base`, which is 8-aligned, and the last layer left four
-    // `Fr` at the front of each.
+    // `[u64; 4]` at the front of each.
     unsafe { close_gaps(base, offset, num_blocks) };
-    // SAFETY: the first `len` elements now hold the codeword.
-    unsafe { out.set_len(len) };
-    out.shrink_to_fit();
-    out
+    // SAFETY: the first `len` elements now hold the output.
+    unsafe { buffer.set_len(len) };
+    buffer.shrink_to_fit();
+    buffer
 }
 
 /// Moves the four field elements at the front of each `R29x4` (see
@@ -236,9 +215,9 @@ pub fn interleaved_encode_r29(
 ///
 /// `base` must be 8-aligned and valid for reads and writes of `offset + 144
 /// num_blocks` bytes, holding `num_blocks` `R29x4`s from `offset` on, each
-/// with four `Fr` at its front.
+/// with four `[u64; 4]` at its front.
 unsafe fn close_gaps(base: *mut u8, offset: usize, num_blocks: usize) {
-    let (src, dst) = (size_of::<R29x4>(), size_of::<[Fr; 4]>());
+    let (src, dst) = (size_of::<R29x4>(), size_of::<[[u64; 4]; 4]>());
     for b in 0..num_blocks {
         // SAFETY: both addresses are 8-aligned and inside the buffer. The
         // elements are read whole before they are written. In increasing `b`
@@ -246,8 +225,8 @@ unsafe fn close_gaps(base: *mut u8, offset: usize, num_blocks: usize) {
         // ends at `dst (b + 1) <= offset + src (b + 1)`, where `R29x4` `b + 1`
         // starts.
         unsafe {
-            let elements = base.add(offset + b * src).cast::<[Fr; 4]>().read();
-            base.add(b * dst).cast::<[Fr; 4]>().write(elements);
+            let elements = base.add(offset + b * src).cast::<[[u64; 4]; 4]>().read();
+            base.add(b * dst).cast::<[[u64; 4]; 4]>().write(elements);
         }
     }
 }
@@ -332,70 +311,70 @@ mod tests {
         assert!(!supported(0, 0, 1));
     }
 
-    /// `interleaved_encode_r29` against the transpose, coset copy and
-    /// `ntt_nr_ark` it replaces.
-    fn check_encode(m: usize, polynomial_length: usize, codeword_length: usize, num_cosets: usize) {
-        let coefficients: Vec<Vec<Fr>> = (0..m).map(|_| random(polynomial_length)).collect();
-        let coset_size = codeword_length / num_cosets;
-        let mut want = vec![Fr::ZERO; m * codeword_length];
-        for (polynomial, row) in coefficients.iter().enumerate() {
-            for (column, &c) in row.iter().enumerate() {
-                want[column * m + polynomial] = c;
-            }
+    /// [`ntt_nr_r29x4`] against [`ntt_nr_ark`], with the `R29x4`s written
+    /// into the buffer as an encode would.
+    fn check_r29x4(values: Vec<Fr>, codeword_size: usize, num_groups: usize) {
+        let len = values.len();
+        let mut buffer: Vec<[u64; 4]> = Vec::with_capacity(len / 8 * 9 + 1);
+        let base = buffer.as_mut_ptr().cast::<u8>();
+        let offset = base.align_offset(align_of::<R29x4>());
+        for (b, chunk) in values.chunks_exact(4).enumerate() {
+            let block = to_r29x4(array::from_fn(|lane| chunk[lane].0 .0));
+            // SAFETY: inside the capacity and aligned for `R29x4`.
+            unsafe {
+                base.add(offset + b * size_of::<R29x4>())
+                    .cast::<R29x4>()
+                    .write(block)
+            };
         }
-        for k in 1..num_cosets {
-            want.copy_within(0..coset_size * m, k * coset_size * m);
-        }
-        ntt_nr_ark(&mut want, codeword_length, num_cosets);
-
-        let got = interleaved_encode_r29(
-            m,
-            polynomial_length,
-            codeword_length,
-            num_cosets,
-            |polynomial, column| coefficients[polynomial][column],
-        );
+        // SAFETY: every `R29x4` was written above.
+        let got: Vec<Fr> = unsafe { ntt_nr_r29x4(buffer, len, codeword_size, num_groups) }
+            .into_iter()
+            .map(|v| Fr::new_unchecked(BigInt(v)))
+            .collect();
+        let mut want = values;
+        ntt_nr_ark(&mut want, codeword_size, num_groups);
         assert!(
             got == want,
-            "mismatch: m {m}, polynomial_length {polynomial_length}, codeword_length \
-             {codeword_length}, num_cosets {num_cosets}"
+            "mismatch: len {len}, codeword_size {codeword_size}, num_groups {num_groups}"
         );
     }
 
     /// Interleave factors with adjacent `R29x4` partners in the last layer
-    /// (m = 4) and partners further apart (m >= 8); full and partial cosets;
-    /// a single layer (coset size 2); sizes with one cache-sized chunk, many
-    /// chunks and the parallel phases of the NTT.
+    /// (m = 4) and partners further apart (m >= 8); a single layer (coset
+    /// size 2); sizes with one cache-sized chunk, many chunks and the
+    /// parallel phases of the NTT.
     #[test]
-    fn encode_matches_reference() {
-        for (m, polynomial_length, codeword_length, num_cosets) in [
-            (4, 3, 8, 2),
-            (4, 8, 8, 1),
-            (8, 16, 64, 4),
-            (16, 7, 32, 2),
-            (8, 1, 16, 8),
-            (4, 1 << 14, 1 << 16, 4),
-            (4, 1 << 13, 1 << 14, 2),
-            (16, 1 << 11, 1 << 12, 2),
-            (32, 300, 1 << 11, 4),
+    fn r29x4_matches_ark() {
+        for (m, codeword_size, num_groups) in [
+            (4, 8, 2),
+            (4, 8, 1),
+            (8, 64, 4),
+            (16, 32, 2),
+            (8, 16, 8),
+            (4, 1 << 16, 4),
+            (4, 1 << 14, 2),
+            (16, 1 << 12, 2),
+            (32, 1 << 11, 4),
         ] {
-            check_encode(m, polynomial_length, codeword_length, num_cosets);
+            check_r29x4(random(m * codeword_size), codeword_size, num_groups);
         }
     }
 
     #[test]
-    #[should_panic(expected = "r29 encode needs")]
-    fn encode_unsupported_shape() {
-        interleaved_encode_r29(2, 8, 16, 1, |_, _| Fr::ZERO);
+    #[should_panic(expected = "r29 NTT needs")]
+    fn r29x4_unsupported_shape() {
+        // SAFETY: panics before reading any `R29x4`.
+        unsafe { ntt_nr_r29x4(Vec::with_capacity(64), 32, 16, 1) };
     }
 
     /// Both offsets an 8-aligned allocation can need. Native allocators
-    /// return 16-aligned buffers, so `interleaved_encode_r29` alone would
-    /// only exercise offset 0.
+    /// return 16-aligned buffers, so `ntt_nr_r29x4` alone would only
+    /// exercise offset 0.
     #[test]
     fn close_gaps_offsets() {
         let num_blocks = 10;
-        let (src, dst) = (size_of::<R29x4>(), size_of::<[Fr; 4]>());
+        let (src, dst) = (size_of::<R29x4>(), size_of::<[[u64; 4]; 4]>());
         for offset in [0, 8] {
             let mut buf = vec![0u64; (offset + src * num_blocks) / 8];
             let base = buf.as_mut_ptr().cast::<u8>();

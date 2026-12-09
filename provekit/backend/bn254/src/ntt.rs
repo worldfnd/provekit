@@ -1,7 +1,11 @@
 use {
     ark_bn254::Fr,
-    ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::ntt_nr,
+    ark_ff::{AdditiveGroup, BigInt, FftField, Field},
+    ntt::{
+        ntt_nr,
+        r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4, R29x4},
+    },
+    std::{array, mem::MaybeUninit},
     tracing::instrument,
     whir::{
         algebra::ntt::{Polynomials, ReedSolomon},
@@ -82,7 +86,7 @@ impl ReedSolomon<Fr> for RSFr {
             ),
             all(target_arch = "arm", target_feature = "neon"),
         ))]
-        if ntt::r29_interleaved::supported(
+        if supported(
             num_polynomials * codeword_length,
             codeword_length,
             num_cosets,
@@ -98,50 +102,94 @@ impl ReedSolomon<Fr> for RSFr {
     }
 }
 
-/// The r29 encode for [`RSFr::interleaved_encode`]: the single-buffer
-/// [`ntt::r29_interleaved::interleaved_encode_r29`], reading each coefficient
-/// from the segments. Built on the targets where that method calls it.
-#[cfg(any(
-    all(target_arch = "wasm32", target_feature = "simd128"),
-    all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "sse2"
-    ),
-    all(target_arch = "arm", target_feature = "neon"),
-))]
-fn interleaved_encode_r29(
+/// The r29 encode for [`RSFr::interleaved_encode`], in one buffer: the
+/// transpose copy converts the coefficients to `R29x4`s as it gathers them,
+/// the first coset is copied into the others, and [`ntt_nr_r29x4`] runs the
+/// NTT and leaves the codeword in the same buffer.
+///
+/// Built on every target; [`RSFr::interleaved_encode`] selects it only on
+/// targets with 128-bit integer SIMD other than arm64.
+///
+/// # Panics
+///
+/// When the shape is not [`supported`]: `polynomials.len()` must be a power
+/// of two of at least 4.
+pub fn interleaved_encode_r29(
     polynomials: Polynomials<'_, Fr>,
     codeword_length: usize,
     num_cosets: usize,
 ) -> Buffer<Fr> {
-    let segments = polynomials.segments();
-    let coefficient = |polynomial: usize, mut column: usize| {
-        for segment in segments {
-            let row_width = segment.row_width();
-            if column < row_width {
-                let rows_per_buffer = segment.rows_per_buffer();
-                let row = polynomial % rows_per_buffer;
+    let num_polynomials = polynomials.len();
+    let len = num_polynomials * codeword_length;
+    assert!(
+        supported(len, codeword_length, num_cosets),
+        "r29 encode needs a number of polynomials that is a power of two of at least 4: \
+         num_polynomials {num_polynomials}, codeword_length {codeword_length}, num_cosets \
+         {num_cosets}"
+    );
+    let polynomial_length = polynomials.polynomial_length();
+    let coset_size = codeword_length / num_cosets;
+    // Each `R29x4` holds four polynomials of one column.
+    let blocks_per_column = num_polynomials / 4;
+
+    // The `R29x4`s go in the spare capacity of `out`, from its first
+    // 16-aligned address (see `ntt_nr_r29x4`).
+    let mut out: Vec<[u64; 4]> = Vec::with_capacity(len / 8 * 9 + 1);
+    let base = out.as_mut_ptr().cast::<u8>();
+    let offset = base.align_offset(align_of::<R29x4>());
+    debug_assert!(offset + len / 4 * size_of::<R29x4>() <= out.capacity() * size_of::<[u64; 4]>());
+    // REVIEW: unsafe in provekit/*.
+    // SAFETY: the range is inside the allocation (checked above) and aligned
+    // for `R29x4`; `MaybeUninit` needs no initialised contents.
+    let blocks: &mut [MaybeUninit<R29x4>] =
+        unsafe { core::slice::from_raw_parts_mut(base.add(offset).cast(), len / 4) };
+
+    let mut column_offset = 0;
+    for segment in polynomials.segments() {
+        let row_width = segment.row_width();
+        let rows_per_buffer = segment.rows_per_buffer();
+        for group in 0..blocks_per_column {
+            // The rows of the group's four polynomials, which can sit in
+            // different buffers.
+            let rows: [&[Fr]; 4] = array::from_fn(|lane| {
+                let polynomial = 4 * group + lane;
                 let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-                return buffer[row * row_width + column];
+                let row = polynomial % rows_per_buffer;
+                let start = row * row_width;
+                &buffer[start..start + row_width]
+            });
+            for column in 0..row_width {
+                blocks[(column_offset + column) * blocks_per_column + group]
+                    .write(to_r29x4(rows.map(|row| row[column].0 .0)));
             }
-            column -= row_width;
         }
-        // Past the last segment: the zero padding up to the coset size.
-        Fr::ZERO
-    };
-    Buffer::from(ntt::r29_interleaved::interleaved_encode_r29(
-        polynomials.len(),
-        polynomials.polynomial_length(),
-        codeword_length,
-        num_cosets,
-        coefficient,
-    ))
+        column_offset += row_width;
+    }
+    // Zeros up to the coset size.
+    blocks[polynomial_length * blocks_per_column..coset_size * blocks_per_column]
+        .fill(MaybeUninit::new(to_r29x4([[0; 4]; 4])));
+
+    let chunk_size = coset_size * blocks_per_column;
+    for k in 1..num_cosets {
+        blocks.copy_within(0..chunk_size, k * chunk_size);
+    }
+
+    // REVIEW: unsafe in provekit/*.
+    // SAFETY: every `R29x4` was written: the first coset above, the others
+    // by the copies.
+    let codeword = unsafe { ntt_nr_r29x4(out, len, codeword_length, num_cosets) };
+    Buffer::from(
+        codeword
+            .into_iter()
+            .map(|v| Fr::new_unchecked(BigInt(v)))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The arkworks encode for [`RSFr::interleaved_encode`]: transposes the
 /// coefficients into the first coset, copies it into the others and runs
 /// [`ntt_nr`].
-fn interleaved_encode_ark(
+pub fn interleaved_encode_ark(
     polynomials: Polynomials<'_, Fr>,
     codeword_length: usize,
     num_cosets: usize,
@@ -181,14 +229,57 @@ fn interleaved_encode_ark(
 mod tests {
     use {
         super::*,
-        ark_ff::{BigInt, PrimeField},
+        ark_ff::{BigInt, PrimeField, UniformRand},
         ntt::workload_size,
         proptest::{collection, prelude::*},
-        whir::algebra::ntt::NttEngine,
+        whir::algebra::ntt::{NttEngine, PolynomialSegment},
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {
         proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
+    }
+
+    /// [`interleaved_encode_r29`] against [`interleaved_encode_ark`], on
+    /// every target, whether or not [`RSFr`] selects it there. Interleave
+    /// factors 4 to 32 with the rows of a group of four in one buffer or
+    /// split across buffers (`rows_per_buffer` 1, 2, 4, all), full and
+    /// partial cosets, a single layer (coset size 2), and sizes up to the
+    /// parallel phases of the NTT. Like the prover's input: messages, then a
+    /// mask segment with every polynomial's row in one buffer.
+    #[test]
+    fn r29_matches_ark() {
+        let mut rng = ark_std::test_rng();
+        for (m, rows_per_buffer, message_length, mask_length, codeword_length, num_cosets) in [
+            (4, 1, 2, 1, 8, 2),
+            (4, 2, 6, 2, 8, 1),
+            (8, 4, 12, 4, 64, 4),
+            (16, 1, 5, 2, 32, 2),
+            (8, 2, 1, 1, 16, 8),
+            (4, 1, (1 << 14) - 8, 8, 1 << 16, 4),
+            (16, 2, (1 << 11) - 4, 4, 1 << 12, 2),
+            (32, 32, 290, 10, 1 << 11, 4),
+        ] {
+            let mut random =
+                |len: usize| Buffer::from((0..len).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>());
+            let messages: Vec<Buffer<Fr>> = (0..m / rows_per_buffer)
+                .map(|_| random(rows_per_buffer * message_length))
+                .collect();
+            let mask = random(m * mask_length);
+            let message_refs: Vec<&Buffer<Fr>> = messages.iter().collect();
+            let mask_refs = [&mask];
+            let segments = [
+                PolynomialSegment::from_rows(&message_refs, rows_per_buffer),
+                PolynomialSegment::from_rows(&mask_refs, m),
+            ];
+            let polynomials = || Polynomials::from_segments(&segments);
+            let got = interleaved_encode_r29(polynomials(), codeword_length, num_cosets);
+            let want = interleaved_encode_ark(polynomials(), codeword_length, num_cosets);
+            assert!(
+                got.to_slice() == want.to_slice(),
+                "mismatch: m {m}, rows_per_buffer {rows_per_buffer}, message_length \
+                 {message_length}, codeword_length {codeword_length}, num_cosets {num_cosets}"
+            );
+        }
     }
 
     proptest! {
