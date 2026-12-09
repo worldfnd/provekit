@@ -1,14 +1,14 @@
 use {
     ark_bn254::Fr,
-    ark_ff::{AdditiveGroup, BigInt, FftField, Field},
+    ark_ff::{AdditiveGroup, FftField, Field},
     ntt::{
         ntt_nr,
-        r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4, R29x4},
+        r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4},
     },
-    std::{array, mem::MaybeUninit},
+    std::array,
     tracing::instrument,
     whir::{
-        algebra::ntt::{Polynomials, ReedSolomon},
+        algebra::ntt::{PolynomialSegment, Polynomials, ReedSolomon},
         buffer::{Buffer, BufferOps},
     },
 };
@@ -112,8 +112,8 @@ impl ReedSolomon<Fr> for RSFr {
 ///
 /// # Panics
 ///
-/// When the shape is not [`supported`]: `polynomials.len()` must be a power
-/// of two of at least 4.
+/// When the shape is not [`supported`] or the polynomials exceed the coset
+/// size. `polynomials.len()` must be a power of two of at least 4.
 pub fn interleaved_encode_r29(
     polynomials: Polynomials<'_, Fr>,
     codeword_length: usize,
@@ -127,63 +127,41 @@ pub fn interleaved_encode_r29(
          num_polynomials {num_polynomials}, codeword_length {codeword_length}, num_cosets \
          {num_cosets}"
     );
-    let polynomial_length = polynomials.polynomial_length();
     let coset_size = codeword_length / num_cosets;
+    assert!(polynomials.polynomial_length() <= coset_size);
     // Each `R29x4` holds four polynomials of one column.
     let blocks_per_column = num_polynomials / 4;
 
-    // The `R29x4`s go in the spare capacity of `out`, from its first
-    // 16-aligned address (see `ntt_nr_r29x4`).
-    let mut out: Vec<[u64; 4]> = Vec::with_capacity(len / 8 * 9 + 1);
-    let base = out.as_mut_ptr().cast::<u8>();
-    let offset = base.align_offset(align_of::<R29x4>());
-    debug_assert!(offset + len / 4 * size_of::<R29x4>() <= out.capacity() * size_of::<[u64; 4]>());
-    // REVIEW: unsafe in provekit/*.
-    // SAFETY: the range is inside the allocation (checked above) and aligned
-    // for `R29x4`; `MaybeUninit` needs no initialised contents.
-    let blocks: &mut [MaybeUninit<R29x4>] =
-        unsafe { core::slice::from_raw_parts_mut(base.add(offset).cast(), len / 4) };
+    let mut blocks = vec![to_r29x4([[0; 4]; 4]); len / 4];
 
     let mut column_offset = 0;
     for segment in polynomials.segments() {
         let row_width = segment.row_width();
-        let rows_per_buffer = segment.rows_per_buffer();
         for group in 0..blocks_per_column {
             // The rows of the group's four polynomials, which can sit in
             // different buffers.
-            let rows: [&[Fr]; 4] = array::from_fn(|lane| {
-                let polynomial = 4 * group + lane;
-                let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-                let row = polynomial % rows_per_buffer;
-                let start = row * row_width;
-                &buffer[start..start + row_width]
-            });
+            let rows: [&[Fr]; 4] = array::from_fn(|lane| polynomial_row(segment, 4 * group + lane));
             for column in 0..row_width {
-                blocks[(column_offset + column) * blocks_per_column + group]
-                    .write(to_r29x4(rows.map(|row| row[column].0 .0)));
+                blocks[(column_offset + column) * blocks_per_column + group] =
+                    to_r29x4(rows.map(|row| row[column].0 .0));
             }
         }
         column_offset += row_width;
     }
-    // Zeros up to the coset size.
-    blocks[polynomial_length * blocks_per_column..coset_size * blocks_per_column]
-        .fill(MaybeUninit::new(to_r29x4([[0; 4]; 4])));
-
-    let chunk_size = coset_size * blocks_per_column;
-    for k in 1..num_cosets {
-        blocks.copy_within(0..chunk_size, k * chunk_size);
+    let (first_coset, remaining_cosets) = blocks.split_at_mut(coset_size * blocks_per_column);
+    for coset in remaining_cosets.chunks_exact_mut(first_coset.len()) {
+        coset.copy_from_slice(first_coset);
     }
 
-    // REVIEW: unsafe in provekit/*.
-    // SAFETY: every `R29x4` was written: the first coset above, the others
-    // by the copies.
-    let codeword = unsafe { ntt_nr_r29x4(out, len, codeword_length, num_cosets) };
-    Buffer::from(
-        codeword
-            .into_iter()
-            .map(|v| Fr::new_unchecked(BigInt(v)))
-            .collect::<Vec<_>>(),
-    )
+    Buffer::from(ntt_nr_r29x4(blocks, codeword_length, num_cosets))
+}
+
+/// Coefficients of one logical polynomial within a segment.
+fn polynomial_row<'a>(segment: &PolynomialSegment<'a, Fr>, polynomial: usize) -> &'a [Fr] {
+    let rows_per_buffer = segment.rows_per_buffer();
+    let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
+    let start = (polynomial % rows_per_buffer) * segment.row_width();
+    &buffer[start..start + segment.row_width()]
 }
 
 /// The arkworks encode for [`RSFr::interleaved_encode`]: transposes the
@@ -195,6 +173,9 @@ pub fn interleaved_encode_ark(
     num_cosets: usize,
 ) -> Buffer<Fr> {
     let num_polynomials = polynomials.len();
+    if num_polynomials == 0 {
+        return Buffer::from(vec![]);
+    }
     let coset_size = codeword_length / num_cosets;
     let total_size = num_polynomials * codeword_length;
 
@@ -202,22 +183,18 @@ pub fn interleaved_encode_ark(
     let mut column_offset = 0;
     for segment in polynomials.segments() {
         let row_width = segment.row_width();
-        let rows_per_buffer = segment.rows_per_buffer();
         for polynomial in 0..num_polynomials {
-            let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-            let row = polynomial % rows_per_buffer;
-            let start = row * row_width;
+            let row = polynomial_row(segment, polynomial);
             for column in 0..row_width {
-                result[(column_offset + column) * num_polynomials + polynomial] =
-                    buffer[start + column];
+                result[(column_offset + column) * num_polynomials + polynomial] = row[column];
             }
         }
         column_offset += row_width;
     }
 
-    let chunk_size = coset_size * num_polynomials;
-    for k in 1..num_cosets {
-        result.copy_within(0..chunk_size, k * chunk_size);
+    let (first_coset, remaining_cosets) = result.split_at_mut(coset_size * num_polynomials);
+    for coset in remaining_cosets.chunks_exact_mut(first_coset.len()) {
+        coset.copy_from_slice(first_coset);
     }
 
     ntt_nr(&mut result, codeword_length, num_cosets);

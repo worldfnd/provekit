@@ -17,9 +17,20 @@ use {
     },
 };
 
-/// Four field elements in 29-bit limbs: lane `l` of `x[k]` is limb `k` of
-/// element `l`.
-pub type R29x4 = [u32x4; 9];
+/// Four field elements in 29-bit limbs: lane `l` of the `k`-th SIMD limb
+/// holds limb `k` of element `l`.
+///
+/// Matches the 8-byte alignment of the canonical `[u64; 4]` output so both
+/// representations can share an allocation. SIMD limbs are loaded by value;
+/// references to the packed field would require 16-byte alignment.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, packed(8))]
+pub struct R29x4([u32x4; 9]);
+
+const _: () = {
+    assert!(align_of::<R29x4>() == align_of::<[u64; 4]>());
+    assert!(size_of::<R29x4>() == 144);
+};
 
 const MASK: u64 = (1 << 29) - 1;
 
@@ -45,7 +56,7 @@ const fn to_limbs(x: [u64; 4]) -> [u64; 9] {
 const P29: [u64; 9] = to_limbs(U64_P);
 const _: () = assert!(P29[0] == 1 + (1 << 28));
 
-const fn splat_limbs(l: [u64; 9]) -> R29x4 {
+const fn splat_limbs(l: [u64; 9]) -> [u32x4; 9] {
     let mut v = [u32x4::from_array([0; 4]); 9];
     let mut j = 0;
     while j < 9 {
@@ -69,8 +80,8 @@ const fn p2_limbs() -> [u64; 9] {
     r
 }
 
-static P: R29x4 = splat_limbs(P29);
-static TWO_P: R29x4 = splat_limbs(p2_limbs());
+static P: [u32x4; 9] = splat_limbs(P29);
+static TWO_P: [u32x4; 9] = splat_limbs(p2_limbs());
 
 /// Full 64-bit products of lanes 0 and 1.
 #[inline(always)]
@@ -94,7 +105,7 @@ fn narrow(lanes01: u64x2, lanes23: u64x2) -> u32x4 {
 /// output has normalised 29-bit limbs and is `< 2p` when `a < 2^261` and
 /// `b < p`.
 #[inline(always)]
-fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
+fn montgomery_mul(a: &[u32x4; 9], b: &[u32x4; 9]) -> [u32x4; 9] {
     // `P` is read through `read_volatile` so that LLVM cannot see that its
     // limbs are zero-extended 32-bit values. Otherwise, on wasm, it folds the
     // zero-extension into them (and hoists it out of the NTT's loops) and
@@ -102,7 +113,7 @@ fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
     // NEON instruction and makes the whole NTT about 3x slower.
     //
     // SAFETY: `P` is a valid, aligned static that is only read.
-    let p: R29x4 = unsafe { core::ptr::read_volatile(&P) };
+    let p = unsafe { core::ptr::read_volatile(&P) };
     let mask = u32x4::splat(MASK as u32);
     let mmul = u32x4::splat((1u32 << 28) - 1);
     let mut m = [u32x4::splat(0); 9];
@@ -162,32 +173,34 @@ fn montgomery_mul(a: &R29x4, b: &R29x4) -> R29x4 {
 /// below `2^261` for up to 84 layers from canonical inputs.
 #[inline(always)]
 pub fn butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
+    let e = even.0;
+    let o = odd.0;
     // The splatted twiddle is read through `read_volatile`, as
     // `montgomery_mul` reads `P`: LLVM must not see that its lanes are
     // zero-extended 32-bit values.
-    let w: R29x4 = core::array::from_fn(|k| u32x4::splat(omega[k]));
+    let w: [u32x4; 9] = core::array::from_fn(|k| u32x4::splat(omega[k]));
     // SAFETY: `w` is a live local, valid and aligned for reads.
-    let w: R29x4 = unsafe { core::ptr::read_volatile(&w) };
-    let f = montgomery_mul(odd, &w);
+    let w = unsafe { core::ptr::read_volatile(&w) };
+    let f = montgomery_mul(&o, &w);
     let mask = u32x4::splat(MASK as u32);
     let mut s = [u32x4::splat(0); 9];
     let mut d = [u32x4::splat(0); 9];
     let mut carry = u32x4::splat(0);
     let mut borrow = u32x4::splat(0);
     seq!(k in 0..8 {
-        s[k] = even[k] + f[k] + carry;
+        s[k] = e[k] + f[k] + carry;
         carry = s[k] >> 29;
         s[k] &= mask;
-        d[k] = even[k] + TWO_P[k] - f[k] + borrow;
+        d[k] = e[k] + TWO_P[k] - f[k] + borrow;
         // `d` limbs may be negative: an arithmetic shift carries the borrow.
         borrow = (d[k].cast::<i32>() >> 29).cast::<u32>();
         d[k] &= mask;
     });
     // The top limb keeps what it is carried: values stay below `2^261`.
-    s[8] = even[8] + f[8] + carry;
-    d[8] = even[8] + TWO_P[8] - f[8] + borrow;
-    *even = s;
-    *odd = d;
+    s[8] = e[8] + f[8] + carry;
+    d[8] = e[8] + TWO_P[8] - f[8] + borrow;
+    *even = R29x4(s);
+    *odd = R29x4(d);
 }
 
 /// One 256-bit value in 29-bit limbs, for the `omega` of [`butterfly`].
@@ -206,14 +219,14 @@ pub const fn limbs(x: [u64; 4]) -> [u32; 9] {
 #[inline(always)]
 pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
     let l = values.map(to_limbs);
-    core::array::from_fn(|k| {
+    R29x4(core::array::from_fn(|k| {
         u32x4::from_array([
             l[0][k] as u32,
             l[1][k] as u32,
             l[2][k] as u32,
             l[3][k] as u32,
         ])
-    })
+    }))
 }
 
 /// The four lanes of `x` reduced to canonical `[0, p)` values, as four
@@ -224,6 +237,7 @@ pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
 /// and no division.
 #[inline(always)]
 pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
+    let x = x.0;
     let mask = u32x4::splat(MASK as u32);
 
     // r = x - q p, in [0, 2p) (see `quotient_estimate`), in one signed carry
@@ -259,7 +273,7 @@ pub fn canonical(x: &R29x4) -> [[u64; 4]; 4] {
         borrow = v >> 29;
     });
     let keep_r = borrow.cast::<u32>();
-    let c: R29x4 = core::array::from_fn(|k| t[k] ^ ((r[k] ^ t[k]) & keep_r));
+    let c: [u32x4; 9] = core::array::from_fn(|k| t[k] ^ ((r[k] ^ t[k]) & keep_r));
 
     // 64-bit limbs, lanes 0 and 1 then lanes 2 and 3: limb `w` takes the
     // 29-bit limbs that overlap its bits. `c < p < 2^254`, so nothing is
@@ -445,7 +459,7 @@ mod tests {
         /// Any value below `2^261`, not only what the butterflies produce.
         #[test]
         fn canonical_matches_reference(lanes in proptest::array::uniform4(limbs_case())) {
-            let x: R29x4 = core::array::from_fn(|k| u32x4::from_array(lanes.map(|l| l[k])));
+            let x = R29x4(core::array::from_fn(|k| u32x4::from_array(lanes.map(|l| l[k]))));
             prop_assert_eq!(canonical(&x), lanes.map(reduce));
         }
     }
@@ -457,7 +471,9 @@ mod tests {
         cases.push([(1 << 29) - 1; 9]);
         for chunk in cases.chunks(4) {
             let lanes: [[u32; 9]; 4] = core::array::from_fn(|l| chunk[l % chunk.len()]);
-            let x: R29x4 = core::array::from_fn(|k| u32x4::from_array(lanes.map(|l| l[k])));
+            let x = R29x4(core::array::from_fn(|k| {
+                u32x4::from_array(lanes.map(|l| l[k]))
+            }));
             assert_eq!(canonical(&x), lanes.map(reduce));
         }
     }
