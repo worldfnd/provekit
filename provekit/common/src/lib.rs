@@ -36,7 +36,7 @@ pub use {
 };
 
 /// SHA-256 based transcript sponge for Fiat-Shamir.
-pub type TranscriptSponge = spongefish::instantiations::SHA256;
+pub type TranscriptSponge = spongefish::instantiations::Hash<sha2::Sha256>;
 
 /// Register provekit's custom implementations in whir's global registries.
 ///

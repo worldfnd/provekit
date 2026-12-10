@@ -57,7 +57,7 @@ impl ArtifactService {
     async fn create_cache_directory(&self, pkv_url: &str) -> AppResult<PathBuf> {
         let mut hasher = Sha256::new();
         hasher.update(pkv_url.as_bytes());
-        let url_hash = format!("{:x}", hasher.finalize());
+        let url_hash = hex::encode(hasher.finalize());
 
         let cache_dir = self.artifacts_dir.join(&url_hash);
 
