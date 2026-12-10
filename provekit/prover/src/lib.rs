@@ -39,6 +39,22 @@ pub trait Prove {
     fn prove_with_inputs(self, inputs: &str, format: Format) -> Result<NoirProof>;
 
     fn prove_with_witness(self, witness: WitnessMap<NoirElement>) -> Result<NoirProof>;
+
+    #[cfg(feature = "dishonest-prover")]
+    fn prove_dishonestly(
+        self,
+        witness: WitnessMap<NoirElement>,
+        claimed_public_inputs: Option<PublicInputs>,
+    ) -> Result<NoirProof>;
+}
+
+trait ProveR1CS {
+    fn prove_r1cs(
+        self,
+        acir_witness_idx_to_value_map: WitnessMap<NoirElement>,
+        claimed_public_inputs: Option<PublicInputs>,
+        checked: bool,
+    ) -> Result<NoirProof>;
 }
 
 impl Prove for Prover {
@@ -96,9 +112,27 @@ impl Prove for Prover {
     }
 
     #[instrument(skip_all)]
-    fn prove_with_witness(
+    fn prove_with_witness(self, witness: WitnessMap<NoirElement>) -> Result<NoirProof> {
+        self.prove_r1cs(witness, None, true)
+    }
+
+    #[cfg(feature = "dishonest-prover")]
+    #[instrument(skip_all)]
+    fn prove_dishonestly(
+        self,
+        witness: WitnessMap<NoirElement>,
+        claimed_public_inputs: Option<PublicInputs>,
+    ) -> Result<NoirProof> {
+        self.prove_r1cs(witness, claimed_public_inputs, false)
+    }
+}
+
+impl ProveR1CS for Prover {
+    fn prove_r1cs(
         self,
         acir_witness_idx_to_value_map: WitnessMap<NoirElement>,
+        claimed_public_inputs: Option<PublicInputs>,
+        checked: bool,
     ) -> Result<NoirProof> {
         provekit_common::register_ntt();
 
@@ -115,6 +149,7 @@ impl Prove for Prover {
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
+        let public_inputs = claimed_public_inputs.unwrap_or(public_inputs);
 
         drop(self.program);
         drop(self.witness_generator);
@@ -143,6 +178,7 @@ impl Prove for Prover {
                 self.split_witness_builders.w1_layers,
                 &acir_witness_idx_to_value_map,
                 &mut merlin,
+                checked,
             )
             .context("While solving w1 witnesses")?;
         }
@@ -163,7 +199,7 @@ impl Prove for Prover {
 
         // Verify that ACIR-derived public inputs match the R1CS witness layout.
         debug_assert!(
-            {
+            !checked || {
                 let n = public_inputs.0.len();
                 n == 0
                     || witness[1..=n]
@@ -196,6 +232,7 @@ impl Prove for Prover {
                     w2_layers,
                     &acir_witness_idx_to_value_map,
                     &mut merlin,
+                    checked,
                 )
                 .context("While solving w2 witnesses")?;
             }
@@ -221,8 +258,10 @@ impl Prove for Prover {
         };
 
         #[cfg(test)]
-        r1cs.test_witness_satisfaction(&witness.iter().map(|w| w.unwrap()).collect::<Vec<_>>())
-            .context("While verifying R1CS instance")?;
+        if checked {
+            r1cs.test_witness_satisfaction(&witness.iter().map(|w| w.unwrap()).collect::<Vec<_>>())
+                .context("While verifying R1CS instance")?;
+        }
 
         let full_witness: Vec<FieldElement> = witness
             .into_iter()

@@ -21,6 +21,7 @@ pub trait WitnessBuilderSolver {
         acir_witness_idx_to_value_map: &WitnessMap<NoirElement>,
         witness: &mut [Option<FieldElement>],
         transcript: &mut ProverState<TranscriptSponge>,
+        checked: bool,
     ) -> Result<()>;
 }
 
@@ -30,6 +31,7 @@ impl WitnessBuilderSolver for WitnessBuilder {
         acir_witness_idx_to_value_map: &WitnessMap<NoirElement>,
         witness: &mut [Option<FieldElement>],
         transcript: &mut ProverState<TranscriptSponge>,
+        checked: bool,
     ) -> Result<()> {
         match self {
             WitnessBuilder::Constant(ConstantTerm(witness_idx, c)) => {
@@ -86,12 +88,14 @@ impl WitnessBuilderSolver for WitnessBuilder {
                     // If the value is representable as just a u64, then it should be the least
                     // significant value in the BigInt representation.
                     let value = witness[*value_witness_idx].unwrap().into_bigint().0[0];
-                    ensure!(
-                        (value as usize) < *range_size,
-                        "MultiplicitiesForRange: value {value} out of bounds for range size \
-                         {range_size}"
-                    );
-                    multiplicities[value as usize] += 1;
+                    match multiplicities.get_mut(value as usize) {
+                        Some(multiplicity) => *multiplicity += 1,
+                        None => ensure!(
+                            !checked,
+                            "MultiplicitiesForRange: value {value} out of bounds for range size \
+                             {range_size}"
+                        ),
+                    }
                 }
                 for (i, count) in multiplicities.iter().enumerate() {
                     witness[start_idx + i] = Some(FieldElement::from(*count));
@@ -140,7 +144,7 @@ impl WitnessBuilderSolver for WitnessBuilder {
                 );
             }
             WitnessBuilder::SpiceWitnesses(spice_witnesses) => {
-                spice_witnesses.solve(witness)?;
+                spice_witnesses.solve(witness, checked)?;
             }
             WitnessBuilder::BinOpLookupDenominator(
                 witness_idx,
@@ -225,12 +229,15 @@ impl WitnessBuilderSolver for WitnessBuilder {
                     let lhs_limb = lhs.into_bigint().0[0];
                     let rhs_limb = rhs.into_bigint().0[0];
                     let index = (lhs_limb << *atomic_bits) + rhs_limb;
-                    ensure!(
-                        (index as usize) < table_size,
-                        "MultiplicitiesForBinOp: index {index} (lhs={lhs_limb}, rhs={rhs_limb}, \
-                         atomic_bits={atomic_bits}) out of bounds for table size {table_size}"
-                    );
-                    multiplicities[index as usize] += 1;
+                    match multiplicities.get_mut(index as usize) {
+                        Some(multiplicity) => *multiplicity += 1,
+                        None => ensure!(
+                            !checked,
+                            "MultiplicitiesForBinOp: index {index} (lhs={lhs_limb}, \
+                             rhs={rhs_limb}, atomic_bits={atomic_bits}) out of bounds for table \
+                             size {table_size}"
+                        ),
+                    }
                 }
                 for (i, count) in multiplicities.iter().enumerate() {
                     witness[witness_idx + i] = Some(FieldElement::from(*count));
@@ -413,12 +420,14 @@ impl WitnessBuilderSolver for WitnessBuilder {
                             witness[*w].unwrap().into_bigint().0[0]
                         }
                     };
-                    ensure!(
-                        (val as usize) < table_size,
-                        "MultiplicitiesForSpread: value {val} out of bounds for table size \
-                         {table_size} (num_bits={num_bits})"
-                    );
-                    multiplicities[val as usize] += 1;
+                    match multiplicities.get_mut(val as usize) {
+                        Some(multiplicity) => *multiplicity += 1,
+                        None => ensure!(
+                            !checked,
+                            "MultiplicitiesForSpread: value {val} out of bounds for table size \
+                             {table_size} (num_bits={num_bits})"
+                        ),
+                    }
                 }
                 for (i, count) in multiplicities.iter().enumerate() {
                     witness[first_idx + i] = Some(FieldElement::from(*count));

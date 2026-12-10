@@ -1,6 +1,7 @@
 use {
     anyhow::{ensure, Result},
     ark_ff::PrimeField,
+    ark_std::Zero,
     provekit_common::{
         witness::{SpiceMemoryOperation, SpiceWitnesses},
         FieldElement,
@@ -8,11 +9,23 @@ use {
 };
 
 pub(crate) trait SpiceWitnessesSolver {
-    fn solve(&self, witness: &mut [Option<FieldElement>]) -> Result<()>;
+    fn solve(&self, witness: &mut [Option<FieldElement>], checked: bool) -> Result<()>;
+}
+
+/// Grows the memory for an unchecked solve, which can address past its end.
+fn grow_memory_to(
+    addr: usize,
+    rv_final: &mut Vec<Option<FieldElement>>,
+    rt_final: &mut Vec<usize>,
+) {
+    if addr >= rt_final.len() {
+        rv_final.resize(addr + 1, Some(FieldElement::zero()));
+        rt_final.resize(addr + 1, 0);
+    }
 }
 
 impl SpiceWitnessesSolver for SpiceWitnesses {
-    fn solve(&self, witness: &mut [Option<FieldElement>]) -> Result<()> {
+    fn solve(&self, witness: &mut [Option<FieldElement>], checked: bool) -> Result<()> {
         debug_assert_eq!(
             self.initial_value_witnesses.len(),
             self.memory_length,
@@ -32,10 +45,11 @@ impl SpiceWitnessesSolver for SpiceWitnesses {
                     let addr = witness[*addr].unwrap();
                     let addr_as_usize = addr.into_bigint().0[0] as usize;
                     ensure!(
-                        addr_as_usize < self.memory_length,
+                        !checked || addr_as_usize < self.memory_length,
                         "RAM Load: address {addr_as_usize} out of bounds for memory of size {}",
                         self.memory_length
                     );
+                    grow_memory_to(addr_as_usize, &mut rv_final, &mut rt_final);
                     witness[*read_timestamp] =
                         Some(FieldElement::from(rt_final[addr_as_usize] as u64));
                     rv_final[addr_as_usize] = witness[*value];
@@ -45,10 +59,11 @@ impl SpiceWitnessesSolver for SpiceWitnesses {
                     let addr = witness[*addr].unwrap();
                     let addr_as_usize = addr.into_bigint().0[0] as usize;
                     ensure!(
-                        addr_as_usize < self.memory_length,
+                        !checked || addr_as_usize < self.memory_length,
                         "RAM Store: address {addr_as_usize} out of bounds for memory of size {}",
                         self.memory_length
                     );
+                    grow_memory_to(addr_as_usize, &mut rv_final, &mut rt_final);
                     witness[*old_value] = rv_final[addr_as_usize];
                     witness[*read_timestamp] =
                         Some(FieldElement::from(rt_final[addr_as_usize] as u64));
