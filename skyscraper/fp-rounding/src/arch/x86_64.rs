@@ -5,7 +5,6 @@
 //! See <https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html> Volume 1, Chapter 10.
 use {crate::RoundingDirection, core::arch::asm};
 
-// MXCSR.RC: 00 nearest, 01 toward -inf (down), 10 toward +inf (up), 11 toward zero.
 const SHIFT: u32 = 13;
 const BIT_MASK: u32 = 0b11 << SHIFT;
 
