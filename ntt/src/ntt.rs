@@ -7,7 +7,6 @@ use {
         slice::{ParallelSlice, ParallelSliceMut},
     },
     std::{
-        array,
         mem::size_of,
         sync::{LazyLock, RwLock, RwLockReadGuard},
     },
@@ -23,24 +22,29 @@ pub const fn workload_size<T: Sized>() -> usize {
 }
 
 /// A root of unity in the form an NTT kernel takes it as its twiddle: an
-/// entry of an [`NTTEngine`]'s roots table. [`Twiddle::mul`] takes `N`
-/// entries at once.
-pub trait Twiddle<const N: usize>: Copy + Send + Sync {
+/// entry of an [`NTTEngine`]'s roots table. [`Twiddle::mul`] takes
+/// [`Twiddle::LANES`] entries at once.
+pub trait Twiddle: Copy + Send + Sync {
+    /// How many entries [`Twiddle::mul`] takes at once.
+    const LANES: usize;
+
     /// The twiddle of `root`.
     fn from_root(root: Fr) -> Self;
 
-    /// The twiddles of the roots of `twiddles`, each times the root of
-    /// `factor`.
-    fn mul(twiddles: [Self; N], factor: Self) -> [Self; N];
+    /// The twiddles of the roots of `twiddles`, [`Twiddle::LANES`] entries,
+    /// each times the root of `factor`.
+    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self>;
 }
 
-impl Twiddle<1> for Fr {
+impl Twiddle for Fr {
+    const LANES: usize = 1;
+
     fn from_root(root: Fr) -> Self {
         root
     }
 
-    fn mul([twiddle]: [Self; 1], factor: Self) -> [Self; 1] {
-        [twiddle * factor]
+    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {
+        twiddles.iter().map(move |&twiddle| twiddle * factor)
     }
 }
 
@@ -51,9 +55,9 @@ impl<W> NTTEngine<W> {
     /// Initialize an NTT Engine
     ///
     /// Note: new will initialize half a L1 cache size worth of twiddle factors
-    pub fn new<const N: usize>() -> Self
+    pub fn new() -> Self
     where
-        W: Twiddle<N>,
+        W: Twiddle,
     {
         let init = init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), None);
         NTTEngine(init)
@@ -63,9 +67,9 @@ impl<W> NTTEngine<W> {
     ///
     /// Note: with_order will initialise at least half a L1 cache size worth of
     /// twiddle factors.
-    pub fn with_order<const N: usize>(order: usize) -> Self
+    pub fn with_order(order: usize) -> Self
     where
-        W: Twiddle<N>,
+        W: Twiddle,
     {
         let init =
             init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), Some(order / 2));
@@ -82,9 +86,9 @@ impl<W> NTTEngine<W> {
     ///
     /// The new roots are computed in parallel based on the old roots thus
     /// ensure a large enough initial root table for proper parallelization.
-    fn extend_roots_table<const N: usize>(&mut self, order: usize)
+    fn extend_roots_table(&mut self, order: usize)
     where
-        W: Twiddle<N>,
+        W: Twiddle,
     {
         assert!(order.is_power_of_two());
         let table = &mut self.0;
@@ -95,10 +99,10 @@ impl<W> NTTEngine<W> {
         let new_half_order = order / 2;
 
         if new_half_order > old_half_order {
-            // Rows are `old_half_order` long and taken `N` entries at a time:
-            // a remainder would be left uninitialised. The base table makes
-            // this a power of two of at least 512.
-            assert!(old_half_order % N == 0);
+            // Rows are `old_half_order` long and taken `LANES` entries at a
+            // time: a remainder would be left uninitialised. The base table
+            // makes this a power of two of at least 512.
+            assert!(old_half_order % W::LANES == 0);
             let col_len = new_half_order / old_half_order;
             let unity = Fr::get_root_of_unity(order as u64).unwrap();
             table.reserve_exact(new_half_order - old_half_order);
@@ -114,11 +118,10 @@ impl<W> NTTEngine<W> {
                     // start counting from one as 0 is init above
                     let pow = reverse_bits(1 + i, col_len.trailing_zeros());
                     let root = W::from_root(unity.pow([pow as u64]));
-                    row.par_chunks_exact_mut(N)
-                        .zip(init.par_chunks_exact(N))
+                    row.par_chunks_exact_mut(W::LANES)
+                        .zip(init.par_chunks_exact(W::LANES))
                         .for_each(|(out, twiddles)| {
-                            let products = W::mul(array::from_fn(|k| twiddles[k]), root);
-                            for (out, product) in out.iter_mut().zip(products) {
+                            for (out, product) in out.iter_mut().zip(W::mul(twiddles, root)) {
                                 out.write(product);
                             }
                         })
@@ -147,7 +150,7 @@ pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
 
 /// `engine`, first extended to the roots of `codeword_size` if it is
 /// smaller.
-pub fn extend_roots_table<W: Twiddle<N>, const N: usize>(
+pub fn extend_roots_table<W: Twiddle>(
     engine: &'static RwLock<NTTEngine<W>>,
     codeword_size: usize,
 ) -> RwLockReadGuard<'static, NTTEngine<W>> {
@@ -198,10 +201,7 @@ fn reverse_bits(val: usize, bits: u32) -> usize {
 /// * `order` - The order of the NTT (must be a power of 2 or zero)
 /// * `capacity` - Optional capacity hint for the vector. If `None`, defaults to
 ///   `n`. If provided, will use `max(capacity, n)` to ensure sufficient space.
-fn init_roots_reverse_ordered<W: Twiddle<N>, const N: usize>(
-    order: usize,
-    capacity: Option<usize>,
-) -> Vec<W> {
+fn init_roots_reverse_ordered<W: Twiddle>(order: usize, capacity: Option<usize>) -> Vec<W> {
     assert!(order.is_power_of_two());
 
     match order / 2 {
@@ -484,7 +484,7 @@ pub(crate) mod tests {
     }
 
     // Compare direct generation of the roots vs. extending from a base set of roots
-    fn roots_direct_vs_extended<W: Twiddle<N> + PartialEq + fmt::Debug, const N: usize>() {
+    fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
         let order = 2_usize.pow(20);
         let roots: Vec<W> = init_roots_reverse_ordered(order, None);
         let engine = NTTEngine::<W>::with_order(order);
@@ -494,12 +494,12 @@ pub(crate) mod tests {
 
     #[test]
     fn fr_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<Fr, _>();
+        roots_direct_vs_extended::<Fr>();
     }
 
     #[test]
     fn r29_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<[u32; 9], _>();
+        roots_direct_vs_extended::<[u32; 9]>();
     }
 
     proptest! {

@@ -30,7 +30,7 @@
 //! `std::hint::black_box`, which is only a best-effort hint.
 
 use {
-    bn254_multiplier_constants::U64_P,
+    bn254_multiplier_constants::{U64_2P, U64_P},
     seq_macro::seq,
     std::simd::{
         i32x4,
@@ -56,54 +56,45 @@ const _: () = {
 
 const MASK: u64 = (1 << 29) - 1;
 
-/// Little-endian 29-bit limbs of a 256-bit value (9 limbs, 261 bits).
-// REVIEW: why is this [u64;9] and not [u32;9]?
-const fn to_limbs(x: [u64; 4]) -> [u64; 9] {
-    let mut out = [0u64; 9];
+/// Limb `k` of the little-endian 29-bit limbs of a 256-bit value.
+const fn limb(x: [u64; 4], k: usize) -> u32 {
+    let bit = 29 * k;
+    let w = bit / 64;
+    let s = bit % 64;
+    let mut v = x[w] >> s;
+    if s + 29 > 64 && w + 1 < 4 {
+        v |= x[w + 1] << (64 - s);
+    }
+    (v & MASK) as u32
+}
+
+/// Little-endian 29-bit limbs of a 256-bit value (9 limbs, 261 bits), as
+/// the `omega` of [`butterfly`] takes it.
+pub const fn limbs(x: [u64; 4]) -> [u32; 9] {
+    let mut out = [0u32; 9];
     let mut k = 0;
     while k < 9 {
-        let bit = 29 * k;
-        let w = bit / 64;
-        let s = bit % 64;
-        let mut v = x[w] >> s;
-        if s + 29 > 64 && w + 1 < 4 {
-            v |= x[w + 1] << (64 - s);
-        }
-        out[k] = v & MASK;
+        out[k] = limb(x, k);
         k += 1;
     }
     out
 }
 
-const P29: [u64; 9] = to_limbs(U64_P);
+const P29: [u32; 9] = limbs(U64_P);
 const _: () = assert!(P29[0] == 1 + (1 << 28));
 
-const fn splat_limbs(l: [u64; 9]) -> [u32x4; 9] {
+const fn splat_limbs(l: [u32; 9]) -> [u32x4; 9] {
     let mut v = [u32x4::from_array([0; 4]); 9];
     let mut j = 0;
     while j < 9 {
-        v[j] = u32x4::from_array([l[j] as u32; 4]);
+        v[j] = u32x4::from_array([l[j]; 4]);
         j += 1;
     }
     v
 }
 
-/// 2p in normalised 29-bit limbs.
-const fn p2_limbs() -> [u64; 9] {
-    let mut r = [0u64; 9];
-    let mut c = 0u64;
-    let mut k = 0;
-    while k < 9 {
-        let v = 2 * P29[k] + c;
-        r[k] = v & MASK;
-        c = v >> 29;
-        k += 1;
-    }
-    r
-}
-
 static P: [u32x4; 9] = splat_limbs(P29);
-static TWO_P: [u32x4; 9] = splat_limbs(p2_limbs());
+static TWO_P: [u32x4; 9] = splat_limbs(limbs(U64_2P));
 
 /// Full 64-bit products of lanes 0 and 1.
 #[inline(always)]
@@ -221,18 +212,6 @@ pub fn butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
     *odd = R29x4(d);
 }
 
-/// One 256-bit value in 29-bit limbs, for the `omega` of [`butterfly`].
-pub const fn limbs(x: [u64; 4]) -> [u32; 9] {
-    let l = to_limbs(x);
-    let mut out = [0u32; 9];
-    let mut k = 0;
-    while k < 9 {
-        out[k] = l[k] as u32;
-        k += 1;
-    }
-    out
-}
-
 /// Each of the four values of `a` times `b`: the Montgomery product
 /// `a b 2^-261`, reduced to `[0, p)`. All values in normalised 29-bit limbs
 /// (see [`limbs`]), with `a < 2^261` and `b < p`.
@@ -250,14 +229,8 @@ pub fn mul_reduced(a: [[u32; 9]; 4], b: &[u32; 9]) -> [[u32; 9]; 4] {
 /// Four 256-bit values (lane `l` from `values[l]`) in 29-bit limbs.
 #[inline(always)]
 pub fn to_r29x4(values: [[u64; 4]; 4]) -> R29x4 {
-    let l = values.map(to_limbs);
     R29x4(core::array::from_fn(|k| {
-        u32x4::from_array([
-            l[0][k] as u32,
-            l[1][k] as u32,
-            l[2][k] as u32,
-            l[3][k] as u32,
-        ])
+        u32x4::from_array(values.map(|x| limb(x, k)))
     }))
 }
 
@@ -328,8 +301,8 @@ fn reduce(x: [u32x4; 9]) -> [u32x4; 9] {
     let mut borrow = i32x4::splat(0);
     let mut above = u32x4::splat(0);
     seq!(k in 0..8 {
-        let a = q * u32x4::splat((P29[k] >> 15) as u32);
-        let b = q * u32x4::splat((P29[k] & 0x7fff) as u32);
+        let a = q * u32x4::splat(P29[k] >> 15);
+        let b = q * u32x4::splat(P29[k] & 0x7fff);
         let qp = ((a & u32x4::splat(0x3fff)) << 15) + b + above;
         let v = x[k].cast::<i32>() - qp.cast::<i32>() + borrow;
         r[k] = v.cast::<u32>() & mask;
@@ -338,7 +311,7 @@ fn reduce(x: [u32x4; 9]) -> [u32x4; 9] {
     });
     // Limb 8 is kept mod 2^29: `r < 2^261`, so the bits above cancel, and
     // `q * P29[8]` may wrap in 32 bits.
-    let qp = q * u32x4::splat(P29[8] as u32) + above;
+    let qp = q * u32x4::splat(P29[8]) + above;
     r[8] = (x[8].cast::<i32>() - qp.cast::<i32>() + borrow).cast::<u32>() & mask;
 
     // t = r - p; where that borrows out of the top limb (r < p), keep r.
@@ -364,7 +337,7 @@ fn quotient_estimate(top: u32x4) -> u32x4 {
     ((top >> 13) * u32x4::splat(Q_MUL)) >> 24
 }
 
-const Q_MUL: u32 = ((1 << 37) / (P29[8] + 1)) as u32;
+const Q_MUL: u32 = ((1 << 37) / (P29[8] as u64 + 1)) as u32;
 
 #[cfg(test)]
 mod tests {
@@ -513,8 +486,8 @@ mod tests {
             let (low, high) = (h << 13, (h << 13) + (1 << 13) - 1);
             let q = u64::from(quotient_estimate(u32x4::splat(low))[0]);
             assert_eq!(u64::from(quotient_estimate(u32x4::splat(high))[0]), q);
-            assert!(q * (P29[8] + 1) <= u64::from(low), "top {low}");
-            assert!(u64::from(high) < (q + 2) * P29[8], "top {high}");
+            assert!(q * (u64::from(P29[8]) + 1) <= u64::from(low), "top {low}");
+            assert!(u64::from(high) < (q + 2) * u64::from(P29[8]), "top {high}");
         }
     }
 

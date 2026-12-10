@@ -60,7 +60,9 @@ static TWIDDLES: LazyLock<RwLock<NTTEngine<[u32; 9]>>> =
 /// A root as the `omega` of [`butterfly`]: `root * 2^5` in 29-bit limbs. The
 /// Montgomery product of [`butterfly`] divides by `2^261`, ark's by `2^256`;
 /// the factor `2^5` makes up the difference.
-impl Twiddle<4> for [u32; 9] {
+impl Twiddle for [u32; 9] {
+    const LANES: usize = 4;
+
     fn from_root(root: Fr) -> Self {
         let mut x = root;
         // Multiply by 2^5 by doubling (a constant factor, not a field
@@ -75,8 +77,8 @@ impl Twiddle<4> for [u32; 9] {
     /// form), and the Montgomery product of `x 2^261` and `y 2^261` is
     /// `x y 2^261`: the twiddle of `x y`. Twiddles are below `p`, as
     /// [`r29::mul_reduced`] needs.
-    fn mul(twiddles: [Self; 4], factor: Self) -> [Self; 4] {
-        r29::mul_reduced(twiddles, &factor)
+    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {
+        r29::mul_reduced(core::array::from_fn(|k| twiddles[k]), &factor)
     }
 }
 
