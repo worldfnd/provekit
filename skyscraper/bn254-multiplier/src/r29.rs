@@ -6,6 +6,28 @@
 //! reduced and may reach `2^261`. The Montgomery product divides by `2^261`,
 //! so an operand that carries an extra factor `2^5` keeps the other operand
 //! in ark's Montgomery form (`x * 2^256`), as the NTT twiddles do.
+//!
+//! # Opaque operands
+//!
+//! The products of the Montgomery product take two lanes of each operand at
+//! a time, as 64-bit values. On wasm they compile to
+//! `i64x2.extmul_{low,high}_i32x4_u` only if both operands' lanes come from
+//! the same half (low or high) of a 4-lane vector whose lanes LLVM cannot
+//! see. Otherwise LLVM zero-extends the lanes itself and emits `i64x2.mul`,
+//! which has no NEON instruction and made the NTT about 3x slower. Two kinds
+//! of operand cause that:
+//!
+//! - Lanes LLVM knows, as in a splat or the constant `P`: LLVM zero-extends
+//!   them once and hoists that out of the NTT's loops.
+//! - Lanes built from scalars: lanes 2 and 3 are a 2-lane vector of their own,
+//!   not the high half of a 4-lane one, so they cannot pair with the other
+//!   operand's high half.
+//!
+//! Such operands are read through `core::ptr::read_volatile`, which LLVM
+//! cannot look through: `P`, the splatted twiddle of [`butterfly`], and both
+//! operands of [`mul_reduced`]. Operands loaded from memory as vectors, such
+//! as `butterfly`'s `odd`, need no volatile read. `read_volatile` rather than
+//! `std::hint::black_box`, which is only a best-effort hint.
 
 use {
     bn254_multiplier_constants::U64_P,
@@ -106,11 +128,8 @@ fn narrow(lanes01: u64x2, lanes23: u64x2) -> u32x4 {
 /// `b < p`.
 #[inline(always)]
 fn montgomery_mul(a: &[u32x4; 9], b: &[u32x4; 9]) -> [u32x4; 9] {
-    // `P` is read through `read_volatile` so that LLVM cannot see that its
-    // limbs are zero-extended 32-bit values. Otherwise, on wasm, it folds the
-    // zero-extension into them (and hoists it out of the NTT's loops) and
-    // emits `i64x2.mul` instead of `i64x2.extmul_*_u32x4`; `i64x2.mul` has no
-    // NEON instruction and makes the whole NTT about 3x slower.
+    // `P` is a constant: read through `read_volatile` (see "Opaque operands"
+    // in the module docs).
     //
     // SAFETY: `P` is a valid, aligned static that is only read.
     let p = unsafe { core::ptr::read_volatile(&P) };
@@ -175,9 +194,8 @@ fn montgomery_mul(a: &[u32x4; 9], b: &[u32x4; 9]) -> [u32x4; 9] {
 pub fn butterfly(even: &mut R29x4, odd: &mut R29x4, omega: &[u32; 9]) {
     let e = even.0;
     let o = odd.0;
-    // The splatted twiddle is read through `read_volatile`, as
-    // `montgomery_mul` reads `P`: LLVM must not see that its lanes are
-    // zero-extended 32-bit values.
+    // The twiddle is a splat: read through `read_volatile` (see "Opaque
+    // operands" in the module docs).
     let w: [u32x4; 9] = core::array::from_fn(|k| u32x4::splat(omega[k]));
     // SAFETY: `w` is a live local, valid and aligned for reads.
     let w = unsafe { core::ptr::read_volatile(&w) };
@@ -219,8 +237,12 @@ pub const fn limbs(x: [u64; 4]) -> [u32; 9] {
 /// `a b 2^-261`, reduced to `[0, p)`. All values in normalised 29-bit limbs
 /// (see [`limbs`]), with `a < 2^261` and `b < p`.
 pub fn mul_reduced(a: [[u32; 9]; 4], b: &[u32; 9]) -> [[u32; 9]; 4] {
+    // `a` is built from scalars and `b` is a splat: both are read through
+    // `read_volatile` (see "Opaque operands" in the module docs).
     let a: [u32x4; 9] = core::array::from_fn(|k| u32x4::from_array(a.map(|l| l[k])));
     let b: [u32x4; 9] = core::array::from_fn(|k| u32x4::splat(b[k]));
+    // SAFETY: `a` and `b` are live locals, valid and aligned for reads.
+    let (a, b) = unsafe { (core::ptr::read_volatile(&a), core::ptr::read_volatile(&b)) };
     let c = reduce(montgomery_mul(&a, &b));
     core::array::from_fn(|lane| core::array::from_fn(|k| c[k][lane]))
 }
