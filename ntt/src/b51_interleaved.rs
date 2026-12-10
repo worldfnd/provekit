@@ -1,5 +1,5 @@
 use {
-    crate::{define_ntt, extend_roots_table},
+    crate::{define_ntt, extend_roots_table, ENGINE},
     ark_bn254::Fr,
     bn254_multiplier::{
         rne,
@@ -10,10 +10,16 @@ use {
     std::mem,
 };
 
-define_ntt!(interleaved_ntt_nr, [u64; 4], b51_kernel, b51_kernel);
+define_ntt!(
+    interleaved_ntt_nr,
+    [u64; 4],
+    [u64; 4],
+    b51_kernel,
+    b51_kernel
+);
 
 pub fn ntt_nr_b51(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    let new_root = extend_roots_table(codeword_size);
+    let new_root = extend_roots_table(&ENGINE, codeword_size);
     // SAFETY: `Fr` is `#[repr(transparent)]` over `BigInt<4>`, which is
     // `#[repr(transparent)]` over `[u64; 4]`, so the layouts are identical.
     let (roots, raw): (&[[u64; 4]], &mut [[u64; 4]]) =
@@ -50,35 +56,27 @@ fn canonicalize_b51(values: &mut [[u64; 4]]) {
     });
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use {
-        crate::{ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51},
-        ark_bn254::Fr,
-        ark_ff::BigInt,
-        proptest::{collection, prelude::*},
+        crate::{
+            ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51, ntt::tests::interleaved_ntt,
+        },
+        proptest::prelude::*,
     };
 
     proptest! {
         #[test]
         fn b51_matches_ark(
-            values in (1_usize..=15).prop_flat_map(|k| {
-                let len = 1 << k;
-                collection::vec(
-                    proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val))),
-                    len..=len,
-                )
-            })
+            (values, codeword_size, num_groups) in interleaved_ntt(1_usize..=8),
         ) {
-            let codeword_size = values.len();
+            let mut b51_out = values.0.clone();
+            ntt_nr_b51(&mut b51_out, codeword_size, num_groups);
 
-            let mut b51_out = values.clone();
-            ntt_nr_b51(&mut b51_out, codeword_size, 1);
+            let mut ark_out = values.0;
+            ntt_nr_ark(&mut ark_out, codeword_size, num_groups);
 
-            let mut ark_out = values;
-            ntt_nr_ark(&mut ark_out, codeword_size, 1);
-
-            prop_assert_eq!(b51_out, ark_out);
+            prop_assert!(b51_out == ark_out);
         }
     }
 }

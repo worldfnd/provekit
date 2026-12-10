@@ -1,18 +1,18 @@
 use {
-    crate::{define_ntt, extend_roots_table},
+    crate::{define_ntt, extend_roots_table, ENGINE},
     ark_bn254::Fr,
     ark_ff::BigInt,
     bn254_multiplier::{montgomery_butterfly, montgomery_butterfly_canonical},
 };
 
-define_ntt!(interleaved_ntt_nr, Fr, b64_kernel, b64_last_kernel);
+define_ntt!(interleaved_ntt_nr, Fr, Fr, b64_kernel, b64_last_kernel);
 
 /// [`crate::ark_interleaved::ntt_nr_ark`] with the whole butterfly, including
 /// the modular addition and subtraction, in one HLA assembly block. Inside the
 /// transform values stay in [0, 2p); the last layer's butterfly returns
 /// canonical values.
 pub fn ntt_nr_b64(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    let new_root = extend_roots_table(codeword_size);
+    let new_root = extend_roots_table(&ENGINE, codeword_size);
     interleaved_ntt_nr(new_root.roots(), values, codeword_size, num_groups)
 }
 
@@ -41,36 +41,22 @@ fn b64_last_kernel(even: &mut Fr, odd: &mut Fr, omega: &Fr) {
 mod tests {
     use {
         super::ntt_nr_b64,
-        crate::ark_interleaved::ntt_nr_ark,
-        ark_bn254::Fr,
-        ark_ff::BigInt,
-        proptest::{collection, prelude::*},
+        crate::{ark_interleaved::ntt_nr_ark, ntt::tests::interleaved_ntt},
+        proptest::prelude::*,
     };
 
     proptest! {
         #[test]
         fn b64_matches_ark(
-            values in (1_usize..=15).prop_flat_map(|k| {
-                let len = 1 << k;
-                collection::vec(
-                    proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val))),
-                    len..=len,
-                )
-            }),
-            num_groups_log2 in 0_usize..=2,
+            (values, codeword_size, num_groups) in interleaved_ntt(1_usize..=8),
         ) {
-            // The NTT needs at least as many values per codeword as groups.
-            let k = values.len().trailing_zeros() as usize;
-            let num_groups = 1 << num_groups_log2.min(k / 2);
-            let codeword_size = values.len() / num_groups;
-
-            let mut b64_out = values.clone();
+            let mut b64_out = values.0.clone();
             ntt_nr_b64(&mut b64_out, codeword_size, num_groups);
 
-            let mut ark_out = values;
+            let mut ark_out = values.0;
             ntt_nr_ark(&mut ark_out, codeword_size, num_groups);
 
-            prop_assert_eq!(b64_out, ark_out);
+            prop_assert!(b64_out == ark_out);
         }
     }
 }

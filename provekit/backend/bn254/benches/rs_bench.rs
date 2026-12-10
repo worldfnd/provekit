@@ -68,6 +68,11 @@ fn rs_fr(bencher: Bencher, case: &(usize, usize, usize)) {
         });
 }
 
+// TODO: bench `interleaved_encode_r29` and `interleaved_encode_fr` here, next
+// to `rs_fr`, so that arm64, where `RSFr` selects b64, compares both encodes.
+// Both take `num_cosets`, which `RSFr::interleaved_encode` derives with its
+// `next_order` loop: share that rule rather than repeating it here.
+
 #[divan::bench(args = TEST_CASES)]
 fn whir_ntt_engine(bencher: Bencher, case: &(usize, usize, usize)) {
     let (exp, expansion, coset_sz) = *case;

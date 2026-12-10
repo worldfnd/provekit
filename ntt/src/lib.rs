@@ -5,16 +5,21 @@ pub mod ark_interleaved;
 pub mod b51_interleaved;
 #[cfg(target_arch = "aarch64")]
 pub mod b64_interleaved;
+pub mod r29_interleaved;
 
-/// Generates an NTT for a given element type and butterfly
-/// kernel.
+/// Generates an NTT for a given element type, twiddle type and butterfly
+/// kernels.
 ///
 /// Usage:
 /// ```ignore
-/// define_ntt!(interleaved_ntt_nr, Fr, kernel, last_layer_kernel);
+/// define_ntt!(interleaved_ntt_nr, Fr, Fr, kernel, last_layer_kernel);
 /// ```
 ///
-/// The fourth argument is the kernel for the last layer, for kernels that
+/// The kernels are called as `kernel(&mut even, &mut odd, &omega)` with
+/// `even, odd: $T` and `omega: $W`. Kernels whose twiddles are values of the
+/// element type pass that type twice.
+///
+/// The fifth argument is the kernel for the last layer, for kernels that
 /// keep values in a relaxed range between layers and return canonical values
 /// only at the end. Kernels without such a range pass the same kernel twice.
 ///
@@ -23,7 +28,7 @@ pub mod b64_interleaved;
 /// optimisations even when the kernel is monomorphised.
 #[macro_export]
 macro_rules! define_ntt {
-    ($ntt_fn:ident, $T:ty, $kernel:ident, $last_kernel:ident) => {
+    ($ntt_fn:ident, $T:ty, $W:ty, $kernel:ident, $last_kernel:ident) => {
         /// In-place Number Theoretic Transform (NTT) from normal order to
         /// reverse bit order.
         ///
@@ -35,7 +40,7 @@ macro_rules! define_ntt {
         ///   order.
         /// * `values` — coefficients transformed in place.
         pub(crate) fn $ntt_fn(
-            reversed_ordered_roots: &[$T],
+            reversed_ordered_roots: &[$W],
             values: &mut [$T],
             codeword_size: usize,
             mut num_groups: usize,
@@ -46,7 +51,7 @@ macro_rules! define_ntt {
             };
 
             fn dit_nr_cache(
-                reverse_ordered_roots: &[$T],
+                reverse_ordered_roots: &[$W],
                 segment: usize,
                 input: &mut [$T],
                 size: usize,

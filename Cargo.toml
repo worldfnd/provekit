@@ -136,7 +136,9 @@ num-bigint = "0.4"
 paste = "1.0.15"
 postcard = { version = "1.1.1", features = ["use-std"] }
 primitive-types = "0.13.1"
-proptest = "1.6.0"
+# `fork` and `timeout` are off so that proptest tests build for wasm32 and run
+# under wasmtime.
+proptest = { version = "1.6.0", default-features = false, features = ["std", "bit-set"] }
 quickcheck = "1.0.3"
 quickcheck_macros = "1.0.0"
 rand = "0.9.1"

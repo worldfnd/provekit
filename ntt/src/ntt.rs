@@ -1,15 +1,10 @@
-#[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
-use crate::ark_interleaved::ntt_nr_ark;
-#[cfg(target_arch = "wasm32")]
-use crate::b51_interleaved::ntt_nr_b51;
-#[cfg(target_arch = "aarch64")]
-use crate::b64_interleaved::ntt_nr_b64;
 use {
+    crate::ark_interleaved::ntt_nr_ark,
     ark_bn254::Fr,
     ark_ff::{FftField, Field},
     rayon::{
-        iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
-        slice::ParallelSliceMut,
+        iter::{IndexedParallelIterator, ParallelIterator},
+        slice::{ParallelSlice, ParallelSliceMut},
     },
     std::{
         mem::size_of,
@@ -26,14 +21,44 @@ pub const fn workload_size<T: Sized>() -> usize {
     CACHE_SIZE / size_of::<T>()
 }
 
-/// NTTEngine allows for reusing twiddle factors between computations
-pub struct NTTEngine(Vec<Fr>);
+/// A root of unity in the form an NTT kernel takes it as its twiddle: an
+/// entry of an [`NTTEngine`]'s roots table. [`Twiddle::mul`] takes
+/// [`Twiddle::LANES`] entries at once.
+pub trait Twiddle: Copy + Send + Sync {
+    /// How many entries [`Twiddle::mul`] takes at once.
+    const LANES: usize;
 
-impl NTTEngine {
+    /// The twiddle of `root`.
+    fn from_root(root: Fr) -> Self;
+
+    /// The twiddles of the roots of `twiddles`, [`Twiddle::LANES`] entries,
+    /// each times the root of `factor`.
+    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self>;
+}
+
+impl Twiddle for Fr {
+    const LANES: usize = 1;
+
+    fn from_root(root: Fr) -> Self {
+        root
+    }
+
+    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {
+        twiddles.iter().map(move |&twiddle| twiddle * factor)
+    }
+}
+
+/// NTTEngine allows for reusing twiddle factors between computations
+pub struct NTTEngine<W>(Vec<W>);
+
+impl<W> NTTEngine<W> {
     /// Initialize an NTT Engine
     ///
     /// Note: new will initialize half a L1 cache size worth of twiddle factors
-    pub fn new() -> Self {
+    pub fn new() -> Self
+    where
+        W: Twiddle,
+    {
         let init = init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), None);
         NTTEngine(init)
     }
@@ -42,7 +67,10 @@ impl NTTEngine {
     ///
     /// Note: with_order will initialise at least half a L1 cache size worth of
     /// twiddle factors.
-    pub fn with_order(order: usize) -> Self {
+    pub fn with_order(order: usize) -> Self
+    where
+        W: Twiddle,
+    {
         let init =
             init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), Some(order / 2));
         let mut engine = NTTEngine(init);
@@ -58,7 +86,10 @@ impl NTTEngine {
     ///
     /// The new roots are computed in parallel based on the old roots thus
     /// ensure a large enough initial root table for proper parallelization.
-    fn extend_roots_table(&mut self, order: usize) {
+    fn extend_roots_table(&mut self, order: usize)
+    where
+        W: Twiddle,
+    {
         assert!(order.is_power_of_two());
         let table = &mut self.0;
 
@@ -68,6 +99,10 @@ impl NTTEngine {
         let new_half_order = order / 2;
 
         if new_half_order > old_half_order {
+            // Rows are `old_half_order` long and taken `LANES` entries at a
+            // time: a remainder would be left uninitialised. The base table
+            // makes this a power of two of at least 512.
+            assert!(old_half_order % W::LANES == 0);
             let col_len = new_half_order / old_half_order;
             let unity = Fr::get_root_of_unity(order as u64).unwrap();
             table.reserve_exact(new_half_order - old_half_order);
@@ -82,10 +117,14 @@ impl NTTEngine {
                 .for_each(|(i, row)| {
                     // start counting from one as 0 is init above
                     let pow = reverse_bits(1 + i, col_len.trailing_zeros());
-                    let root = unity.pow([pow as u64]);
-                    row.par_iter_mut().enumerate().for_each(|(j, elem)| {
-                        elem.write(init[j] * root);
-                    })
+                    let root = W::from_root(unity.pow([pow as u64]));
+                    row.par_chunks_exact_mut(W::LANES)
+                        .zip(init.par_chunks_exact(W::LANES))
+                        .for_each(|(out, twiddles)| {
+                            for (out, product) in out.iter_mut().zip(W::mul(twiddles, root)) {
+                                out.write(product);
+                            }
+                        })
                 });
 
             unsafe {
@@ -100,49 +139,38 @@ impl NTTEngine {
     }
 
     /// Returns the precomputed roots of unity as a slice.
-    pub fn roots(&self) -> &[Fr] {
+    pub fn roots(&self) -> &[W] {
         &self.0
     }
 }
 
-static ENGINE: LazyLock<RwLock<NTTEngine>> = LazyLock::new(|| RwLock::new(NTTEngine::new()));
+/// The `Fr` roots table, shared by the ark, b51 and b64 kernels.
+pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
+    LazyLock::new(|| RwLock::new(NTTEngine::new()));
 
-/// Performs an in-place, interleaved Number Theoretic Transform (NTT) in
-/// normal-to-reverse bit order.
-///
-/// # Arguments
-/// * `values` - A mutable reference to an NTT container holding the
-///   coefficients to be transformed.
-///
-/// Uses the assembly butterflies on aarch64, the b51 kernel on wasm and
-/// arkworks elsewhere.
-pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    #[cfg(target_arch = "aarch64")]
-    ntt_nr_b64(values, codeword_size, num_groups);
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "wasm32")))]
-    ntt_nr_ark(values, codeword_size, num_groups);
-    #[cfg(target_arch = "wasm32")]
-    ntt_nr_b51(values, codeword_size, num_groups);
-}
-
-pub fn extend_roots_table<'a>(codeword_size: usize) -> RwLockReadGuard<'a, NTTEngine> {
-    let roots = ENGINE.read().unwrap();
+/// `engine`, first extended to the roots of `codeword_size` if it is
+/// smaller.
+pub fn extend_roots_table<W: Twiddle>(
+    engine: &'static RwLock<NTTEngine<W>>,
+    codeword_size: usize,
+) -> RwLockReadGuard<'static, NTTEngine<W>> {
+    let roots = engine.read().unwrap();
     let new_root = if roots.order() >= codeword_size {
         roots
     } else {
         // Drop read lock
         drop(roots);
-        let mut roots = ENGINE.write().unwrap();
+        let mut roots = engine.write().unwrap();
         roots.extend_roots_table(codeword_size);
         // Drop write lock
         drop(roots);
-        ENGINE.read().unwrap()
+        engine.read().unwrap()
     };
 
     new_root
 }
 
-impl Default for NTTEngine {
+impl Default for NTTEngine<Fr> {
     fn default() -> Self {
         Self::new()
     }
@@ -173,13 +201,13 @@ fn reverse_bits(val: usize, bits: u32) -> usize {
 /// * `order` - The order of the NTT (must be a power of 2 or zero)
 /// * `capacity` - Optional capacity hint for the vector. If `None`, defaults to
 ///   `n`. If provided, will use `max(capacity, n)` to ensure sufficient space.
-fn init_roots_reverse_ordered(order: usize, capacity: Option<usize>) -> Vec<Fr> {
+fn init_roots_reverse_ordered<W: Twiddle>(order: usize, capacity: Option<usize>) -> Vec<W> {
     assert!(order.is_power_of_two());
 
     match order / 2 {
         0 => vec![],
         // 1 is a separate case due to `1.trailing_zeros = 0` which reverse_bit requires >0
-        1 => vec![Fr::ONE],
+        1 => vec![W::from_root(Fr::ONE)],
         n => {
             // Use provided capacity or default to n, ensuring it's at least n
             let actual_capacity = capacity.map_or(n, |cap| cap.max(n));
@@ -193,7 +221,7 @@ fn init_roots_reverse_ordered(order: usize, capacity: Option<usize>) -> Vec<Fr> 
 
             for index in 0..n {
                 let rev = reverse_bits(index, n.trailing_zeros());
-                uninit[rev].write(omega_k);
+                uninit[rev].write(W::from_root(omega_k));
                 omega_k *= root;
             }
 
@@ -237,7 +265,7 @@ fn intt_nr(values: &mut [Fr]) {
         n => {
             // Reverse the input such that the roots act as inverse roots
             values[1..].reverse();
-            ntt_nr(values, n, 1);
+            ntt_nr_ark(values, n, 1);
 
             let factor = Fr::ONE / Fr::from(n as u64);
 
@@ -248,13 +276,14 @@ fn intt_nr(values: &mut [Fr]) {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+#[cfg(test)]
+pub(crate) mod tests {
     use {
         super::{init_roots_reverse_ordered, reverse_order},
         crate::{
-            ntt::{intt_rn, NTTEngine},
-            ntt_nr,
+            ark_interleaved::ntt_nr_ark,
+            ntt::{intt_rn, NTTEngine, Twiddle},
+            r29_interleaved::{ntt_nr_r29x4, to_r29x4},
         },
         ark_bn254::Fr,
         ark_ff::BigInt,
@@ -296,7 +325,7 @@ mod tests {
     /// If the contents does have to be viewed replace [`hidden_ntt`] with
     /// [`ntt`] as the test strategy
     #[derive(Clone, PartialEq)]
-    struct HiddenNTT<T>(Vec<T>);
+    pub(crate) struct HiddenNTT<T>(pub(crate) Vec<T>);
 
     impl<T> fmt::Debug for HiddenNTT<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -311,6 +340,33 @@ mod tests {
         ntt(sizes, elem).prop_map(HiddenNTT)
     }
 
+    /// The inputs of an interleaved NTT, shared by the kernel tests, as
+    /// `(values, codeword_size, num_groups)`: `interleave` polynomials of
+    /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
+    /// cosets.
+    ///
+    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
+    /// run: the second needs at least 32 groups of more than `workload_size`
+    /// values.
+    pub(crate) fn interleaved_ntt(
+        interleave: impl Strategy<Value = usize>,
+    ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
+        interleave.prop_flat_map(|interleave| {
+            let max_log_codeword = 16 - interleave.next_power_of_two().ilog2() as usize;
+            (1..=max_log_codeword, 0_usize..=6).prop_flat_map(move |(log_codeword, log_groups)| {
+                let codeword_size = 1 << log_codeword;
+                // At least one layer: fewer groups than codeword elements.
+                let num_groups = 1 << log_groups.min(log_codeword - 1);
+                let len = interleave * codeword_size;
+                (
+                    collection::vec(fr(), len..=len).prop_map(HiddenNTT),
+                    Just(codeword_size),
+                    Just(num_groups),
+                )
+            })
+        })
+    }
+
     proptest! {
         #[test]
         fn round_trip_ntt(original in hidden_ntt(0_usize..15, fr()))
@@ -319,7 +375,7 @@ mod tests {
 
             // Forward NTT
             let codeword_size = s.0.len();
-            ntt_nr(&mut s.0, codeword_size,1);
+            ntt_nr_ark(&mut s.0, codeword_size,1);
 
             // Inverse NTT
             intt_rn(&mut s.0);
@@ -392,14 +448,31 @@ mod tests {
 
             for chunk in transposed.chunks_exact_mut(rows.get()){
                 let codeword_size = chunk.len();
-                ntt_nr(chunk, codeword_size,1);
+                ntt_nr_ark(chunk, codeword_size,1);
             }
 
             let double_transposed = transpose(&transposed, columns.get(), rows.get());
 
-            ntt_nr(&mut ntt, rows.get(),1);
+            ntt_nr_ark(&mut ntt, rows.get(),1);
             prop_assert!(double_transposed == ntt);
 
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn r29_matches_ark(
+            // R29 needs an interleave that is a power of two of at least 4.
+            (values, codeword_size, num_groups) in
+                interleaved_ntt((2_usize..=4).prop_map(|log| 1 << log)),
+        ) {
+            let blocks = values.0.chunks_exact(4)
+                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
+                .collect();
+            let packed = ntt_nr_r29x4(blocks, codeword_size, num_groups);
+            let mut ark = values.0;
+            ntt_nr_ark(&mut ark, codeword_size, num_groups);
+            prop_assert!(packed == ark);
         }
     }
 
@@ -407,17 +480,26 @@ mod tests {
     // The roundtrip test doesn't test size 0.
     fn ntt_empty() {
         let mut v = vec![];
-        ntt_nr(&mut v, 0, 1);
+        ntt_nr_ark(&mut v, 0, 1);
     }
 
     // Compare direct generation of the roots vs. extending from a base set of roots
-    #[test]
-    fn roots_direct_vs_extended() {
+    fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
         let order = 2_usize.pow(20);
-        let roots = init_roots_reverse_ordered(order, None);
-        let engine = NTTEngine::with_order(order);
+        let roots: Vec<W> = init_roots_reverse_ordered(order, None);
+        let engine = NTTEngine::<W>::with_order(order);
         assert_eq!(engine.0.len(), roots.len());
         assert_eq!(engine.0, roots)
+    }
+
+    #[test]
+    fn fr_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<Fr>();
+    }
+
+    #[test]
+    fn r29_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<[u32; 9]>();
     }
 
     proptest! {
