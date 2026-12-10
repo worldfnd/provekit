@@ -5,6 +5,7 @@
 //! See <https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html> Volume 1, Chapter 10.
 use {crate::RoundingDirection, core::arch::asm};
 
+// MXCSR.RC: 00 nearest, 01 toward -inf (down), 10 toward +inf (up), 11 toward zero.
 const SHIFT: u32 = 13;
 const BIT_MASK: u32 = 0b11 << SHIFT;
 
@@ -12,8 +13,8 @@ const BIT_MASK: u32 = 0b11 << SHIFT;
 fn from_bits(bits: u32) -> RoundingDirection {
     match (bits & BIT_MASK) >> SHIFT {
         0b00 => RoundingDirection::Nearest,
-        0b01 => RoundingDirection::Positive,
-        0b10 => RoundingDirection::Negative,
+        0b01 => RoundingDirection::Negative,
+        0b10 => RoundingDirection::Positive,
         0b11 => RoundingDirection::Zero,
         _ => unreachable!(),
     }
@@ -23,8 +24,8 @@ fn from_bits(bits: u32) -> RoundingDirection {
 const fn to_bits(mode: RoundingDirection) -> u32 {
     match mode {
         RoundingDirection::Nearest => 0b00 << SHIFT,
-        RoundingDirection::Positive => 0b01 << SHIFT,
-        RoundingDirection::Negative => 0b10 << SHIFT,
+        RoundingDirection::Positive => 0b10 << SHIFT,
+        RoundingDirection::Negative => 0b01 << SHIFT,
         RoundingDirection::Zero => 0b11 << SHIFT,
     }
 }
