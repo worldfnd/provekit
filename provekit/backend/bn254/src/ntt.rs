@@ -126,7 +126,7 @@ mod tests {
             log_extra in 0_usize..=5,
             num_messages in 1_usize..=4,
             log_mask in 0_usize..=3,
-            messages_flat in collection::vec(fr(), 0..=64),
+            messages_flat in collection::vec(fr(), 0..=workload_size::<Fr>()),
             masks_flat in collection::vec(fr(), 0..=64),
         ) {
             let message_length = 1 << log_msg;
