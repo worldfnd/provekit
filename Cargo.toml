@@ -192,4 +192,4 @@ ark-poly = "0.6"
 ark-serialize = "0.6"
 ark-std = { version = "0.6", features = ["std"] }
 spongefish = "0.9.0"
-whir = { git = "https://github.com/worldfnd/whir.git", rev = "07e79b6258a7085b89221e890ac5baae4477d9fa", features = ["tracing"] }
+whir = { git = "https://github.com/worldfnd/whir.git", rev = "2d132fc0f84ebf3518ab58e8d1d7a23ff7e1270c", features = ["tracing"] }
