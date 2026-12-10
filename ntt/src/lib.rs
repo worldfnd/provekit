@@ -3,21 +3,27 @@ pub mod ntt;
 pub use ntt::*;
 pub mod ark_interleaved;
 pub mod b51_interleaved;
+#[cfg(target_arch = "aarch64")]
+pub mod b64_interleaved;
 
 /// Generates an NTT for a given element type and butterfly
 /// kernel.
 ///
 /// Usage:
 /// ```ignore
-/// define_ntt_loops!(interleaved_ntt_nr, Fr, ark_kernel);
+/// define_ntt!(interleaved_ntt_nr, Fr, kernel, last_layer_kernel);
 /// ```
+///
+/// The fourth argument is the kernel for the last layer, for kernels that
+/// keep values in a relaxed range between layers and return canonical values
+/// only at the end. Kernels without such a range pass the same kernel twice.
 ///
 /// Expanding a macro rather than using a generic function avoids the ~2–3%
 /// regression caused by generic boundaries inhibiting LLVM's loop/vectorisation
 /// optimisations even when the kernel is monomorphised.
 #[macro_export]
 macro_rules! define_ntt {
-    ($ntt_fn:ident, $T:ty, $kernel:ident) => {
+    ($ntt_fn:ident, $T:ty, $kernel:ident, $last_kernel:ident) => {
         /// In-place Number Theoretic Transform (NTT) from normal order to
         /// reverse bit order.
         ///
@@ -50,7 +56,7 @@ macro_rules! define_ntt {
 
                 debug_assert!(size.is_power_of_two());
 
-                while num_of_groups < size {
+                while 2 * num_of_groups < size {
                     let twiddle_base = segment * num_of_groups;
                     for (k, group) in input.chunks_exact_mut(elements_in_group).enumerate() {
                         let twiddle = twiddle_base + k;
@@ -64,9 +70,22 @@ macro_rules! define_ntt {
                     elements_in_group /= 2;
                     num_of_groups *= 2;
                 }
+
+                // The last layer of the transform: the outer loops stop before it.
+                let twiddle_base = segment * num_of_groups;
+                for (k, group) in input.chunks_exact_mut(elements_in_group).enumerate() {
+                    let twiddle = twiddle_base + k;
+                    let omega = reverse_ordered_roots[twiddle];
+                    let (evens, odds) = group.split_at_mut(elements_in_group / 2);
+                    evens
+                        .iter_mut()
+                        .zip(odds)
+                        .for_each(|(even, odd)| $last_kernel(even, odd, &omega));
+                }
             }
 
-            if codeword_size <= 1 {
+            // No layers left: each group already holds one evaluation point.
+            if num_groups >= codeword_size {
                 return;
             }
 
@@ -74,7 +93,8 @@ macro_rules! define_ntt {
 
             let mut elements_in_group = values.len() / num_groups;
 
-            while num_groups < 32.min(codeword_size)
+            while num_groups < 32
+                && 2 * num_groups < codeword_size
                 && elements_in_group > $crate::workload_size::<$T>()
             {
                 values
@@ -92,7 +112,9 @@ macro_rules! define_ntt {
                 num_groups *= 2;
             }
 
-            while num_groups < codeword_size && elements_in_group > $crate::workload_size::<$T>() {
+            while 2 * num_groups < codeword_size
+                && elements_in_group > $crate::workload_size::<$T>()
+            {
                 values
                     .par_chunks_exact_mut(elements_in_group)
                     .enumerate()

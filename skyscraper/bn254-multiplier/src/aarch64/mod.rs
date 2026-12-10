@@ -39,6 +39,66 @@ pub fn montgomery_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     out
 }
 
+/// NTT butterfly `(even + omega * odd, even - omega * odd) mod p` on
+/// Montgomery limbs. Inputs: `even` and `odd` in [0, 2p), `omega` canonical.
+/// Outputs in [0, 2p), so layers can be chained.
+///
+/// The product is the row-tree widening product followed by
+/// [`montgomery_mul`]'s reduction; the modular addition and subtraction are
+/// branch-free and part of the same assembly block.
+#[inline]
+pub fn montgomery_butterfly(
+    even: [u64; 4],
+    odd: [u64; 4],
+    omega: [u64; 4],
+) -> ([u64; 4], [u64; 4]) {
+    let mut out = [0; 8];
+    let table = REDUCTION_TABLE.as_ptr();
+    // SAFETY: the generated block only reads the immutable `REDUCTION_TABLE`;
+    // every register it writes is declared as an output or clobber.
+    unsafe {
+        asm!(include_str!("montgomery_butterfly.s"),
+        in("x0") even[0], in("x1") even[1], in("x2") even[2], in("x3") even[3],
+        in("x4") odd[0], in("x5") odd[1], in("x6") odd[2], in("x7") odd[3],
+        in("x8") omega[0], in("x9") omega[1], in("x10") omega[2], in("x11") omega[3],
+        in("x12") table,
+        lateout("x12") out[0], lateout("x13") out[1], lateout("x14") out[2], lateout("x15") out[3], lateout("x4") out[4], lateout("x5") out[5], lateout("x6") out[6], lateout("x7") out[7],
+        lateout("x0") _, lateout("x1") _, lateout("x2") _, lateout("x3") _, lateout("x8") _, lateout("x9") _, lateout("x10") _, lateout("x11") _, lateout("x16") _, lateout("x17") _, lateout("x20") _, lateout("x21") _, lateout("x22") _, lateout("x23") _, lateout("x24") _, lateout("x25") _, lateout("x26") _,
+        options(readonly, nostack)
+        )
+    };
+    let [s0, s1, s2, s3, d0, d1, d2, d3] = out;
+    ([s0, s1, s2, s3], [d0, d1, d2, d3])
+}
+
+/// [`montgomery_butterfly`] for the last layer. Inputs as
+/// [`montgomery_butterfly`]: `even` and `odd` in [0, 2p), `omega` canonical.
+/// Outputs canonical, in [0, p).
+#[inline]
+pub fn montgomery_butterfly_canonical(
+    even: [u64; 4],
+    odd: [u64; 4],
+    omega: [u64; 4],
+) -> ([u64; 4], [u64; 4]) {
+    let mut out = [0; 8];
+    let table = REDUCTION_TABLE.as_ptr();
+    // SAFETY: the generated block only reads the immutable `REDUCTION_TABLE`;
+    // every register it writes is declared as an output or clobber.
+    unsafe {
+        asm!(include_str!("montgomery_butterfly_canonical.s"),
+        in("x0") even[0], in("x1") even[1], in("x2") even[2], in("x3") even[3],
+        in("x4") odd[0], in("x5") odd[1], in("x6") odd[2], in("x7") odd[3],
+        in("x8") omega[0], in("x9") omega[1], in("x10") omega[2], in("x11") omega[3],
+        in("x12") table,
+        lateout("x0") out[0], lateout("x1") out[1], lateout("x2") out[2], lateout("x3") out[3], lateout("x4") out[4], lateout("x5") out[5], lateout("x6") out[6], lateout("x7") out[7],
+        lateout("x8") _, lateout("x9") _, lateout("x10") _, lateout("x11") _, lateout("x12") _, lateout("x13") _, lateout("x14") _, lateout("x15") _, lateout("x16") _, lateout("x17") _, lateout("x20") _, lateout("x21") _, lateout("x22") _, lateout("x23") _, lateout("x24") _, lateout("x25") _, lateout("x26") _,
+        options(readonly, nostack)
+        )
+    };
+    let [s0, s1, s2, s3, d0, d1, d2, d3] = out;
+    ([s0, s1, s2, s3], [d0, d1, d2, d3])
+}
+
 /// A block multiplier with 3 concurrent multiplications.
 ///
 /// The scalar input uses the kernel of [`montgomery_mul`] (constants from
@@ -254,11 +314,11 @@ mod tests {
         crate::{
             scalar_mul,
             test_utils::{ark_ff_reference, safe_bn254_montgomery_input},
-            utils::reduce_ct,
+            utils::{addv, reduce_ct, sub},
         },
         ark_bn254::Fr,
         ark_ff::BigInt,
-        bn254_multiplier_constants::OUTPUT_MAX,
+        bn254_multiplier_constants::{OUTPUT_MAX, U64_2P, U64_P},
         fp_rounding::with_rounding_mode,
         proptest::proptest,
         std::array,
@@ -328,6 +388,80 @@ mod tests {
             assert_eq!(reduce_ct(result), scalar_mul(a, b));
             assert_eq!(ark_ff_reference(a, b), Fr::new(BigInt(result)));
         });
+    }
+
+    /// `x mod p` for `x < 2p`.
+    fn reduce_below_2p(x: [u64; 4]) -> [u64; 4] {
+        let reduced = sub(x, U64_P);
+        // `x - p` wraps above 2^255 exactly when `x < p` (p < 2^254).
+        if reduced[3] >> 63 == 1 {
+            x
+        } else {
+            reduced
+        }
+    }
+
+    /// One butterfly agrees with ark modulo p, and both outputs are below 2p;
+    /// the canonical-output butterfly returns exactly ark's limbs.
+    fn check_butterfly(even: [u64; 4], odd: [u64; 4], omega: [u64; 4]) {
+        let field = |x: [u64; 4]| Fr::new_unchecked(BigInt(reduce_below_2p(x)));
+        let [e, o, w] = [even, odd, omega].map(field);
+        let (sum, difference) = montgomery_butterfly(even, odd, omega);
+        for out in [sum, difference] {
+            assert!(out.iter().rev().lt(U64_2P.iter().rev()), "output >= 2p");
+        }
+        assert_eq!(field(sum), e + w * o);
+        assert_eq!(field(difference), e - w * o);
+        let (sum, difference) = montgomery_butterfly_canonical(even, odd, omega);
+        assert_eq!(sum, (e + w * o).0 .0);
+        assert_eq!(difference, (e - w * o).0 .0);
+    }
+
+    /// The butterflies on `even, odd < 2p` (canonical values with p added or
+    /// not) and a canonical `omega`.
+    #[test]
+    fn test_montgomery_butterfly() {
+        proptest!(|(
+            even in safe_bn254_montgomery_input(),
+            odd in safe_bn254_montgomery_input(),
+            omega in safe_bn254_montgomery_input(),
+            lift in 0_u8..4,
+        )| {
+            // Canonical inputs: reduce through ark, keeping the Montgomery limbs.
+            let [even, odd, omega] = [even, odd, omega].map(|x| Fr::new(BigInt(x)).0 .0);
+            let even = if lift & 1 != 0 { addv(even, U64_P) } else { even };
+            let odd = if lift & 2 != 0 { addv(odd, U64_P) } else { odd };
+            check_butterfly(even, odd, omega);
+        });
+    }
+
+    /// Extreme inputs, exhaustively: the loose product of `odd < 2p` must
+    /// stay below 4p and the outputs below 2p (canonical for
+    /// `montgomery_butterfly_canonical`).
+    #[test]
+    fn test_montgomery_butterfly_edges() {
+        let offset = |x: [u64; 4], k: i64| [x[0].wrapping_add_signed(k), x[1], x[2], x[3]];
+        let canonical = [
+            [0, 0, 0, 0],
+            [1, 0, 0, 0],
+            offset(U64_P, -1),
+            offset(U64_P, -2),
+            offset(U64_P, -(1 << 32)),
+        ];
+        let mut values = canonical.to_vec();
+        values.extend([
+            U64_P,
+            offset(U64_P, 1),
+            offset(U64_2P, -1),
+            offset(U64_2P, -2),
+        ]);
+        for &even in &values {
+            for &odd in &values {
+                for &omega in &canonical {
+                    check_butterfly(even, odd, omega);
+                }
+            }
+        }
     }
 
     /// The scalar lane (the `MUL` kernel with its constants table) and both

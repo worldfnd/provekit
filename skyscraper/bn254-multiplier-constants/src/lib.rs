@@ -98,21 +98,23 @@ pub const I3_LIMB: usize = 0;
 pub const I2_LIMB: usize = 4;
 pub const I1_LIMB: usize = 8;
 pub const P_LIMB: usize = 12;
-pub const MU0_LIMB: usize = 16;
+pub const TWO_P_LIMB: usize = 16;
+pub const MU0_LIMB: usize = 20;
 
-/// Limb array addressed by the scalar Montgomery kernel.
-pub type ReductionTable = [u64; 17];
+/// Limb array addressed by the scalar Montgomery and NTT butterfly kernels.
+pub type ReductionTable = [u64; 21];
 
-/// Four limbs each for I3, I2, I1 and the modulus, followed by the Montgomery
-/// factor.
+/// Four limbs each for I3, I2, I1, the modulus and 2p, followed by the
+/// Montgomery factor.
 pub static REDUCTION_TABLE: ReductionTable = {
-    let mut table = [0; 17];
+    let mut table = [0; 21];
     let mut i = 0;
     while i < 4 {
         table[I3_LIMB + i] = U64_I3[i];
         table[I2_LIMB + i] = U64_I2[i];
         table[I1_LIMB + i] = U64_I1[i];
         table[P_LIMB + i] = U64_P[i];
+        table[TWO_P_LIMB + i] = U64_2P[i];
         i += 1;
     }
     table[MU0_LIMB] = U64_MU0;

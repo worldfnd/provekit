@@ -44,6 +44,19 @@ fn b51(bencher: Bencher, case: &(usize, usize)) {
         .bench_values(|mut values| ntt_nr_b51(black_box(&mut values), codeword_size, num_groups));
 }
 
+#[cfg(target_arch = "aarch64")]
+#[divan::bench(args = TEST_CASES)]
+fn b64(bencher: Bencher, case: &(usize, usize)) {
+    let (codeword_log2, num_groups_log2) = *case;
+    let codeword_size = 1 << codeword_log2;
+    let num_groups = 1 << num_groups_log2;
+    bencher
+        .with_inputs(|| make_values(codeword_log2, num_groups_log2))
+        .bench_values(|mut values| {
+            ntt::b64_interleaved::ntt_nr_b64(black_box(&mut values), codeword_size, num_groups)
+        });
+}
+
 fn main() {
     divan::main();
 }

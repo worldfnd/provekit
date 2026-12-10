@@ -3,7 +3,7 @@
 //! nothing else notices when the generator and a checked-in file drift apart.
 
 use {
-    bn254_multiplier_codegen::{karatsuba, schoolbook, simd},
+    bn254_multiplier_codegen::{butterfly, karatsuba, schoolbook, simd},
     hla::{
         builder::{generate, Interleaving},
         codegen::generate_rust_includable_asm,
@@ -78,6 +78,16 @@ fn checked_in_asm_matches_generator() {
             include_str!(
                 "../../bn254-multiplier/src/aarch64/montgomery_square_log_interleaved_4.s"
             ),
+        ),
+        (
+            "montgomery_butterfly.s",
+            Interleaving::single(butterfly::BUTTERFLY),
+            include_str!("../../bn254-multiplier/src/aarch64/montgomery_butterfly.s"),
+        ),
+        (
+            "montgomery_butterfly_canonical.s",
+            Interleaving::single(butterfly::BUTTERFLY_CANONICAL),
+            include_str!("../../bn254-multiplier/src/aarch64/montgomery_butterfly_canonical.s"),
         ),
     ];
     for (name, algos, checked_in) in files {
