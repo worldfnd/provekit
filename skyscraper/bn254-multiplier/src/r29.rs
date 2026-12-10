@@ -366,7 +366,7 @@ fn quotient_estimate(top: u32x4) -> u32x4 {
 
 const Q_MUL: u32 = ((1 << 37) / (P29[8] + 1)) as u32;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use {
         super::*,

@@ -56,39 +56,27 @@ fn canonicalize_b51(values: &mut [[u64; 4]]) {
     });
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use {
-        crate::{ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51},
-        ark_bn254::Fr,
-        ark_ff::BigInt,
-        proptest::{collection, prelude::*},
+        crate::{
+            ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51, ntt::tests::interleaved_ntt,
+        },
+        proptest::prelude::*,
     };
 
     proptest! {
         #[test]
         fn b51_matches_ark(
-            values in (1_usize..=15).prop_flat_map(|k| {
-                let len = 1 << k;
-                collection::vec(
-                    proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val))),
-                    len..=len,
-                )
-            }),
-            num_groups_log2 in 0_usize..=2,
+            (values, codeword_size, num_groups) in interleaved_ntt(1_usize..=8),
         ) {
-            // The NTT needs at least as many values per codeword as groups.
-            let k = values.len().trailing_zeros() as usize;
-            let num_groups = 1 << num_groups_log2.min(k / 2);
-            let codeword_size = values.len() / num_groups;
-
-            let mut b51_out = values.clone();
+            let mut b51_out = values.0.clone();
             ntt_nr_b51(&mut b51_out, codeword_size, num_groups);
 
-            let mut ark_out = values;
+            let mut ark_out = values.0;
             ntt_nr_ark(&mut ark_out, codeword_size, num_groups);
 
-            prop_assert_eq!(b51_out, ark_out);
+            prop_assert!(b51_out == ark_out);
         }
     }
 }

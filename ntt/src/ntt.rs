@@ -276,8 +276,8 @@ fn intt_nr(values: &mut [Fr]) {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+#[cfg(test)]
+pub(crate) mod tests {
     use {
         super::{init_roots_reverse_ordered, reverse_order},
         crate::{
@@ -325,7 +325,7 @@ mod tests {
     /// If the contents does have to be viewed replace [`hidden_ntt`] with
     /// [`ntt`] as the test strategy
     #[derive(Clone, PartialEq)]
-    struct HiddenNTT<T>(Vec<T>);
+    pub(crate) struct HiddenNTT<T>(pub(crate) Vec<T>);
 
     impl<T> fmt::Debug for HiddenNTT<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -338,6 +338,33 @@ mod tests {
         elem: impl Strategy<Value = T> + Clone,
     ) -> impl Strategy<Value = HiddenNTT<T>> {
         ntt(sizes, elem).prop_map(HiddenNTT)
+    }
+
+    /// The inputs of an interleaved NTT, shared by the kernel tests, as
+    /// `(values, codeword_size, num_groups)`: `interleave` polynomials of
+    /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
+    /// cosets.
+    ///
+    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
+    /// run: the second needs at least 32 groups of more than `workload_size`
+    /// values.
+    pub(crate) fn interleaved_ntt(
+        interleave: impl Strategy<Value = usize>,
+    ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
+        interleave.prop_flat_map(|interleave| {
+            let max_log_codeword = 16 - interleave.next_power_of_two().ilog2() as usize;
+            (1..=max_log_codeword, 0_usize..=6).prop_flat_map(move |(log_codeword, log_groups)| {
+                let codeword_size = 1 << log_codeword;
+                // At least one layer: fewer groups than codeword elements.
+                let num_groups = 1 << log_groups.min(log_codeword - 1);
+                let len = interleave * codeword_size;
+                (
+                    collection::vec(fr(), len..=len).prop_map(HiddenNTT),
+                    Just(codeword_size),
+                    Just(num_groups),
+                )
+            })
+        })
     }
 
     proptest! {
@@ -435,20 +462,16 @@ mod tests {
     proptest! {
         #[test]
         fn r29_matches_ark(
-            (rows, _columns, values) in interleaving_strategy(3_usize..=15)
-                .prop_filter("R29 needs at least two rows and four columns", |(rows, columns, _)| {
-                    rows.get() >= 2 && columns.get() >= 4
-                }),
-            log_groups in 0_usize..=14,
+            // R29 needs an interleave that is a power of two of at least 4.
+            (values, codeword_size, num_groups) in
+                interleaved_ntt((2_usize..=4).prop_map(|log| 1 << log)),
         ) {
-            let n = rows.get();
-            let groups = 1 << log_groups.min(n.ilog2() as usize - 1);
             let blocks = values.0.chunks_exact(4)
                 .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
                 .collect();
-            let packed = ntt_nr_r29x4(blocks, n, groups);
+            let packed = ntt_nr_r29x4(blocks, codeword_size, num_groups);
             let mut ark = values.0;
-            ntt_nr_ark(&mut ark, n, groups);
+            ntt_nr_ark(&mut ark, codeword_size, num_groups);
             prop_assert!(packed == ark);
         }
     }

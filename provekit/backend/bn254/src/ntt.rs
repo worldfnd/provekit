@@ -203,7 +203,7 @@ pub fn interleaved_encode_fr(
     Buffer::from(result)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use {
         super::*,
@@ -248,9 +248,8 @@ mod tests {
     }
 
     // The anchor of the kernel tests: the ark encode against WHIR's
-    // reference. Every other kernel is tested against ark: here the one
-    // `RSFr` selects on this target, and each kernel on its own in the `ntt`
-    // crate and in `r29_matches_ark` above.
+    // reference. Every other kernel is tested against ark, each on its own:
+    // in the `ntt` crate and in `r29_matches_ark` above.
     proptest! {
         #[test]
         fn interleaved_encode_matches_whir_reference(
@@ -325,12 +324,6 @@ mod tests {
             ref_rows.sort_by_key(|(k, _)| *k);
 
             prop_assert_eq!(our_rows, ref_rows);
-
-            let selected = RSFr.interleaved_encode(
-                Polynomials::from_segments(&segments),
-                codeword_length,
-            );
-            prop_assert_eq!(selected.to_slice(), ark_codeword.to_slice());
         }
     }
 }

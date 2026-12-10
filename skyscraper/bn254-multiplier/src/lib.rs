@@ -15,7 +15,6 @@ pub mod rne;
 mod scalar;
 pub mod utils;
 
-#[cfg(not(target_arch = "wasm32"))] // Proptest not supported on WASI
 mod test_utils;
 
 #[cfg(target_arch = "aarch64")]
