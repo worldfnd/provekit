@@ -5862,7 +5862,7 @@ dependencies = [
 [[package]]
 name = "whir"
 version = "0.1.0"
-source = "git+https://github.com/worldfnd/whir.git?rev=07e79b6258a7085b89221e890ac5baae4477d9fa#07e79b6258a7085b89221e890ac5baae4477d9fa"
+source = "git+https://github.com/worldfnd/whir.git?rev=2d132fc0f84ebf3518ab58e8d1d7a23ff7e1270c#2d132fc0f84ebf3518ab58e8d1d7a23ff7e1270c"
 dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
@@ -5876,6 +5876,7 @@ dependencies = [
  "digest 0.10.7",
  "hex",
  "hex-literal",
+ "num-bigint 0.4.6",
  "ordered-float",
  "rayon",
  "serde",
