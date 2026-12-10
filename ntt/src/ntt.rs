@@ -1,8 +1,5 @@
-#[cfg(not(target_arch = "aarch64"))]
-use crate::ark_interleaved::ntt_nr_ark;
-#[cfg(target_arch = "aarch64")]
-use crate::b64_interleaved::ntt_nr_b64;
 use {
+    crate::ark_interleaved::ntt_nr_ark,
     ark_bn254::Fr,
     ark_ff::{FftField, Field},
     rayon::{
@@ -148,21 +145,6 @@ impl<W> NTTEngine<W> {
 pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
     LazyLock::new(|| RwLock::new(NTTEngine::new()));
 
-/// Performs an in-place, interleaved Number Theoretic Transform (NTT) in
-/// normal-to-reverse bit order.
-///
-/// # Arguments
-/// * `values` - A mutable reference to an NTT container holding the
-///   coefficients to be transformed.
-///
-/// Uses the assembly butterflies on aarch64 and arkworks elsewhere.
-pub fn ntt_nr(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
-    #[cfg(target_arch = "aarch64")]
-    ntt_nr_b64(values, codeword_size, num_groups);
-    #[cfg(not(target_arch = "aarch64"))]
-    ntt_nr_ark(values, codeword_size, num_groups);
-}
-
 /// `engine`, first extended to the roots of `codeword_size` if it is
 /// smaller.
 pub fn extend_roots_table<W: Twiddle<N>, const N: usize>(
@@ -283,7 +265,7 @@ fn intt_nr(values: &mut [Fr]) {
         n => {
             // Reverse the input such that the roots act as inverse roots
             values[1..].reverse();
-            ntt_nr(values, n, 1);
+            ntt_nr_ark(values, n, 1);
 
             let factor = Fr::ONE / Fr::from(n as u64);
 
@@ -301,7 +283,6 @@ mod tests {
         crate::{
             ark_interleaved::ntt_nr_ark,
             ntt::{intt_rn, NTTEngine, Twiddle},
-            ntt_nr,
             r29_interleaved::{ntt_nr_r29x4, to_r29x4},
         },
         ark_bn254::Fr,
@@ -367,7 +348,7 @@ mod tests {
 
             // Forward NTT
             let codeword_size = s.0.len();
-            ntt_nr(&mut s.0, codeword_size,1);
+            ntt_nr_ark(&mut s.0, codeword_size,1);
 
             // Inverse NTT
             intt_rn(&mut s.0);
@@ -440,12 +421,12 @@ mod tests {
 
             for chunk in transposed.chunks_exact_mut(rows.get()){
                 let codeword_size = chunk.len();
-                ntt_nr(chunk, codeword_size,1);
+                ntt_nr_ark(chunk, codeword_size,1);
             }
 
             let double_transposed = transpose(&transposed, columns.get(), rows.get());
 
-            ntt_nr(&mut ntt, rows.get(),1);
+            ntt_nr_ark(&mut ntt, rows.get(),1);
             prop_assert!(double_transposed == ntt);
 
         }
@@ -476,7 +457,7 @@ mod tests {
     // The roundtrip test doesn't test size 0.
     fn ntt_empty() {
         let mut v = vec![];
-        ntt_nr(&mut v, 0, 1);
+        ntt_nr_ark(&mut v, 0, 1);
     }
 
     // Compare direct generation of the roots vs. extending from a base set of roots

@@ -1,10 +1,7 @@
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::{
-        ntt_nr,
-        r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4},
-    },
+    ntt::r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4},
     std::array,
     tracing::instrument,
     whir::{
@@ -73,9 +70,8 @@ impl ReedSolomon<Fr> for RSFr {
         let num_cosets = codeword_length / coset_size;
 
         // The single-buffer r29 encode on targets with 128-bit integer SIMD
-        // other than arm64. arm64 uses arkworks until its own kernel lands;
-        // targets without SIMD use arkworks, since `std::simd` falls back to
-        // scalar code there.
+        // other than arm64; arm64 uses its b64 kernel. Targets without SIMD use
+        // arkworks, since `std::simd` falls back to scalar code there.
         // REVIEW: is simd128 now enabled by default on all major browsers. What
         // is the cutoff point?
         #[cfg(any(
@@ -94,7 +90,11 @@ impl ReedSolomon<Fr> for RSFr {
             return interleaved_encode_r29(polynomials, codeword_length, num_cosets);
         }
 
-        interleaved_encode_ark(polynomials, codeword_length, num_cosets)
+        #[cfg(target_arch = "aarch64")]
+        let ntt_nr = ntt::b64_interleaved::ntt_nr_b64;
+        #[cfg(not(target_arch = "aarch64"))]
+        let ntt_nr = ntt::ark_interleaved::ntt_nr_ark;
+        interleaved_encode_fr(polynomials, codeword_length, num_cosets, ntt_nr)
     }
 
     fn generator(&self, codeword_length: usize) -> Fr {
@@ -164,13 +164,14 @@ fn polynomial_row<'a>(segment: &PolynomialSegment<'a, Fr>, polynomial: usize) ->
     &buffer[start..start + segment.row_width()]
 }
 
-/// The arkworks encode for [`RSFr::interleaved_encode`]: transposes the
+/// The `Fr` encode for [`RSFr::interleaved_encode`]: transposes the
 /// coefficients into the first coset, copies it into the others and runs
-/// [`ntt_nr`].
-pub fn interleaved_encode_ark(
+/// `ntt_nr`, one of the in-place `Fr` NTTs (`ntt_nr_ark`, `ntt_nr_b64`).
+pub fn interleaved_encode_fr(
     polynomials: Polynomials<'_, Fr>,
     codeword_length: usize,
     num_cosets: usize,
+    ntt_nr: fn(&mut [Fr], usize, usize),
 ) -> Buffer<Fr> {
     let num_polynomials = polynomials.len();
     if num_polynomials == 0 {
@@ -207,7 +208,7 @@ mod tests {
     use {
         super::*,
         ark_ff::{BigInt, PrimeField},
-        ntt::workload_size,
+        ntt::{ark_interleaved::ntt_nr_ark, workload_size},
         proptest::{collection, prelude::*},
         whir::algebra::ntt::NttEngine,
     };
@@ -239,13 +240,17 @@ mod tests {
             let r29 = interleaved_encode_r29(
                 Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets,
             );
-            let ark = interleaved_encode_ark(
-                Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets,
+            let ark = interleaved_encode_fr(
+                Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets, ntt_nr_ark,
             );
             prop_assert_eq!(r29.to_slice(), ark.to_slice());
         }
     }
 
+    // The anchor of the kernel tests: the ark encode against WHIR's
+    // reference. Every other kernel is tested against ark: here the one
+    // `RSFr` selects on this target, and each kernel on its own in the `ntt`
+    // crate and in `r29_matches_ark` above.
     proptest! {
         #[test]
         fn interleaved_encode_matches_whir_reference(
@@ -264,6 +269,8 @@ mod tests {
             let mask_length: usize = 1 << log_mask;
             let masked_message_length = message_length + mask_length;
             let codeword_length = masked_message_length.next_power_of_two() << log_extra;
+            // Each coset holds the masked message rounded up to a power of two.
+            let num_cosets = 1 << log_extra;
 
             let total = num_messages * message_length;
             let mut data = messages_flat;
@@ -289,9 +296,11 @@ mod tests {
             let indices: Vec<usize> = (0..codeword_length).collect();
 
             let reference = NttEngine::<Fr>::new_from_fftfield();
-            let our_codeword = RSFr.interleaved_encode(
+            let ark_codeword = interleaved_encode_fr(
                 Polynomials::from_segments(&segments),
                 codeword_length,
+                num_cosets,
+                ntt_nr_ark,
             );
             let ref_codeword = reference.interleaved_encode(
                 Polynomials::from_segments(&segments),
@@ -306,7 +315,7 @@ mod tests {
             // Pair each evaluation point with its num_messages-wide slice, then sort
             // by point so that ordering differences between implementations don't matter.
             let mut our_rows: Vec<_> = our_points.iter().enumerate()
-                .map(|(i, pt)| (pt.into_bigint(), &our_codeword.to_slice()[i * num_messages..(i + 1) * num_messages]))
+                .map(|(i, pt)| (pt.into_bigint(), &ark_codeword.to_slice()[i * num_messages..(i + 1) * num_messages]))
                 .collect();
             our_rows.sort_by_key(|(k, _)| *k);
 
@@ -316,6 +325,12 @@ mod tests {
             ref_rows.sort_by_key(|(k, _)| *k);
 
             prop_assert_eq!(our_rows, ref_rows);
+
+            let selected = RSFr.interleaved_encode(
+                Polynomials::from_segments(&segments),
+                codeword_length,
+            );
+            prop_assert_eq!(selected.to_slice(), ark_codeword.to_slice());
         }
     }
 }
