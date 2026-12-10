@@ -293,12 +293,32 @@ fn test_public_input_binding_exploit() {
 
     // Tamper: the committed polynomial encodes result=16 at position 1, but we
     // claim result=42. The verifier should reject this.
-    proof.public_inputs = PublicInputs::from_vec(vec![FieldElement::from(42u64)]);
+    let forged_inputs = PublicInputs::from_vec(vec![FieldElement::from(42u64)]);
 
-    let result = verifier.verify(&proof);
+    proof.public_inputs = forged_inputs.clone();
+    verifier
+        .verify(&proof)
+        .expect_err("Relabelled public inputs should fail");
+
+    let inputs = std::fs::read_to_string(&witness_file_path).expect("Reading Prover.toml");
+    let mut dishonest_prover = Prover::from_noir_proof_scheme(schema.clone());
+    let input_map = Format::Toml
+        .parse(&inputs, dishonest_prover.witness_generator.abi())
+        .expect("Parsing inputs");
+    let witness = dishonest_prover
+        .generate_witness(input_map)
+        .expect("Solving the witness");
+    let forged_proof = dishonest_prover
+        .prove_dishonestly(witness, Some(forged_inputs))
+        .expect("Proving with forged public inputs");
+    let error = Verifier::from_noir_proof_scheme(schema)
+        .verify(&forged_proof)
+        .expect_err("Forged public inputs should fail");
     assert!(
-        result.is_err(),
-        "Verification should fail when public inputs are tampered, but it succeeded",
+        error
+            .to_string()
+            .contains("Public input binding check failed"),
+        "rejected for another reason: {error:#}"
     );
 }
 
@@ -334,7 +354,7 @@ fn test_out_of_bounds_memory_address_is_rejected() {
         .map(|i| format!("[[pairs]]\na = {i}\nb = {i}\n\n[[scratch]]\na = {i}\nb = {i}\n\n"))
         .collect();
 
-    for (rom_read, ram_write, ram_read) in [(4, 1, 1), (2, 4, 1), (2, 1, 4)] {
+    let prove_both_ways = |rom_read: u32, ram_write: u32, ram_read: u32| {
         let inputs = format!(
             "rom_read = {rom_read}\nram_write = {ram_write}\nram_read = {ram_read}\n\n{elements}"
         );
@@ -345,17 +365,39 @@ fn test_out_of_bounds_memory_address_is_rejected() {
             .clone()
             .generate_witness(input_map)
             .expect("an explicit bounds check is back: forge the witness another way");
+        let honest_proof =
+            Prover::from_noir_proof_scheme(schema.clone()).prove_with_witness(forged.clone());
+        let dishonest_proof = Prover::from_noir_proof_scheme(schema.clone())
+            .prove_dishonestly(forged, None)
+            .expect("Proving the forged witness");
+        let verdict = Verifier::from_noir_proof_scheme(schema.clone()).verify(&dishonest_proof);
+        (honest_proof, verdict)
+    };
 
-        let accepted = Prover::from_noir_proof_scheme(schema.clone())
-            .prove_with_witness(forged)
-            .is_ok_and(|proof| {
-                Verifier::from_noir_proof_scheme(schema.clone())
-                    .verify(&proof)
-                    .is_ok()
-            });
+    let (honest_proof, verdict) = prove_both_ways(2, 1, 1);
+    honest_proof.expect("In-range addresses should prove");
+    verdict.expect("In-range addresses should verify");
+
+    for (rom_read, ram_write, ram_read) in [(4, 1, 1), (2, 4, 1), (2, 1, 4)] {
+        let case = format!("rom_read={rom_read} ram_write={ram_write} ram_read={ram_read}");
+        let (honest_proof, verdict) = prove_both_ways(rom_read, ram_write, ram_read);
+
+        let Err(error) = honest_proof else {
+            panic!("honest prover proved {case}");
+        };
         assert!(
-            !accepted,
-            "accepted rom_read={rom_read} ram_write={ram_write} ram_read={ram_read}"
+            format!("{error:#}").contains("out of bounds"),
+            "{case} refused for another reason: {error:#}"
+        );
+
+        let Err(error) = verdict else {
+            panic!("verifier accepted {case}");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("last sumcheck value does not match"),
+            "{case} rejected for another reason: {error:#}"
         );
     }
 }
