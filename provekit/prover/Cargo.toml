@@ -13,6 +13,7 @@ repository.workspace = true
 default = ["witness-generation", "parallel"]
 witness-generation = ["nargo", "bn254_blackbox_solver", "noir_artifact_cli"]
 parallel = []
+dishonest-prover = []
 
 [dependencies]
 # Workspace crates
