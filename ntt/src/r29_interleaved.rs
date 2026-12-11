@@ -124,9 +124,8 @@ pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize)
     // canonical field elements at the front of each.
     unsafe { close_gaps(blocks.as_mut_ptr().cast(), blocks.len()) };
 
-    // Supported shapes have an even number of blocks. Each block is 144
-    // bytes, so their allocation holds exactly `blocks.len() / 2 * 9` Frs.
-    let capacity = blocks.len() / 2 * 9;
+    // Note requires blocks.len() to be even but that is enforced earlier.
+    let capacity = blocks.len() * size_of::<R29x4>() / size_of::<Fr>();
     let ptr = Box::into_raw(blocks).cast::<Fr>();
     // SAFETY: `Fr` is transparent over `BigInt<4>` over `[u64; 4]`.
     // Compaction initialized the first `len` canonical Montgomery values.
@@ -138,6 +137,7 @@ pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize)
 
 const _: () = {
     assert!(align_of::<R29x4>() == align_of::<Fr>());
+    // least common multiple to pin the size relationship
     assert!(size_of::<R29x4>() * 2 == size_of::<Fr>() * 9);
 };
 

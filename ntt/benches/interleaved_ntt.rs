@@ -22,8 +22,6 @@ const TEST_CASES: &[(usize, usize)] = &[
     // (22, 3),
 ];
 
-// REVIEW: what is required to be able to handle the regular test cases
-// The cases of `TEST_CASES` the r29 kernel supports: values per codeword
 // (`2^num_groups_log2`) a power of two of at least 4.
 const R29_CASES: &[(usize, usize)] = &[(16, 2), (18, 2), (20, 2)];
 

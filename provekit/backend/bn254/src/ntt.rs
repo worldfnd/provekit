@@ -72,8 +72,6 @@ impl ReedSolomon<Fr> for RSFr {
         // The single-buffer r29 encode on targets with 128-bit integer SIMD
         // other than arm64; arm64 uses its b64 kernel. Targets without SIMD use
         // arkworks, since `std::simd` falls back to scalar code there.
-        // REVIEW: is simd128 now enabled by default on all major browsers. What
-        // is the cutoff point?
         #[cfg(any(
             all(target_arch = "wasm32", target_feature = "simd128"),
             all(
