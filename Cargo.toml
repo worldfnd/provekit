@@ -131,6 +131,7 @@ hex = "0.4.3"
 inferno = { version = "0.12", default-features = false }
 itertools = "0.14.0"
 inventory = "0.3"
+mimalloc = { version = "0.1", default-features = false }
 mobench-sdk = { version = "0.1.47", default-features = false, features = ["registry"] }
 num-bigint = "0.4"
 paste = "1.0.15"
@@ -212,8 +213,8 @@ ark-ff = { version = "0.6", features = ["asm", "std"] }
 ark-poly = "0.6"
 ark-serialize = "0.6"
 ark-std = { version = "0.6", features = ["std"] }
-mavros-vm = { git = "https://github.com/reilabs/mavros", rev = "d370dedf97440acc16f725618b4f7694928c7ac6" }
-mavros-artifacts = { git = "https://github.com/reilabs/mavros", rev = "d370dedf97440acc16f725618b4f7694928c7ac6" }
+mavros-vm = { git = "https://github.com/reilabs/mavros", rev = "30ea9ef2f3c018e22ed1a788e43ea009eddc67c1" }
+mavros-artifacts = { git = "https://github.com/reilabs/mavros", rev = "30ea9ef2f3c018e22ed1a788e43ea009eddc67c1" }
 # The Noir fork's ABI crate, the one Mavros artifacts are written with. It sits beside the upstream
 # `noirc_abi` above, which the Noir front end uses.
 mavros-noirc-abi = { package = "noirc_abi", git = "https://github.com/worldfnd/noir", rev = "7c77f02746382cc45530423b1a59a773c962c9af" }
