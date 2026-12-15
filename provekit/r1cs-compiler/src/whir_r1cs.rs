@@ -37,6 +37,11 @@ impl WhirR1CSSchemeBuilder for WhirR1CSScheme {
             w1_size <= total_witnesses,
             "w1_size exceeds total witnesses"
         );
+        assert!(
+            r1cs.num_public_inputs < w1_size,
+            "constant and public inputs ({} + 1) exceed w1_size ({w1_size})",
+            r1cs.num_public_inputs
+        );
         let w2_size = total_witnesses - w1_size;
 
         let m1_raw = next_power_of_two(w1_size);
