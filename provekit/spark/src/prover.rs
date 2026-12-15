@@ -2,18 +2,19 @@ use {
     crate::{
         gpa::run_gpa4,
         memory::{prove_axis_init_final_product, AxisConfig},
+        setup::commit_matrix,
         sumcheck::run_spark_sumcheck,
         types::{
             Challenges, EValuesForMatrix, MatrixDimensions, Memory, SparkMatrix, SparkProof,
-            SparkProverContext, SparkWhirConfigs, WhirWitness,
+            SparkProverContext, SparkWhirConfigs, SparkWitnesses, WhirWitness,
         },
-        utils::{alphas_from_spark, calculate_memory},
+        utils::{alphas_from_spark, batch_forms, batch_vector, calculate_memory, form_refs},
     },
     anyhow::{ensure, Result},
     ark_ff::{AdditiveGroup, Field, Zero},
     provekit_backend_bn254::{
         spark::{SparkColQuery, SparkQueryBatch},
-        FieldElement, TranscriptSponge, WhirConfig,
+        Bn254Field, FieldElement, TranscriptSponge, WhirConfig,
     },
     provekit_common::{
         utils::{
@@ -23,15 +24,15 @@ use {
                 sumcheck_fold_map_reduce,
             },
         },
-        whir_protocol_params, HashConfig, WhirR1CSProof,
+        whir_protocol_params, FieldHash, HashConfig, WhirR1CSProof,
     },
     rayon::{join, prelude::*},
     tracing::instrument,
     whir::{
-        algebra::{linear_form::MultilinearExtension, multilinear_extend},
-        buffer::Buffer,
+        algebra::multilinear_extend,
         engines::EngineId,
         transcript::{DomainSeparator, ProverState, VerifierMessage},
+        Mode, RateSchedule,
     },
 };
 
@@ -40,6 +41,13 @@ pub struct SparkProverScheme {
     pub matrix_dimensions: MatrixDimensions,
 }
 
+/// WHIR config committing to `batch_size` vectors of `2^log_size` elements as
+/// one vector: one block per vector, the block count rounded up to a power of
+/// two. The commitment is not hiding.
+///
+/// # Panics
+///
+/// Panics if no parameters reach the security target at this size.
 pub fn new_whir_config_for_size(
     log_size: usize,
     batch_size: usize,
@@ -48,10 +56,11 @@ pub fn new_whir_config_for_size(
     provekit_backend_bn254::register();
 
     let nv = log_size.max(4);
+    let size = batch_size.next_power_of_two() << nv;
 
-    let whir_params = whir_protocol_params(hash_id, batch_size);
+    let whir_params = whir_protocol_params(hash_id, size, Mode::Standard, RateSchedule::Stepping);
 
-    WhirConfig::new(1 << nv, &whir_params)
+    WhirConfig::derive(whir_params).expect("SPARK WHIR parameters reach the security target")
 }
 
 impl SparkProverScheme {
@@ -113,11 +122,21 @@ impl SparkProverScheme {
 
         let padded_num_entries = spark_data.matrix.coo.val.len();
 
-        let mut merlin = ProverState::new(
+        let (matrix_transcript, witnesses) = commit_matrix(
+            &self.whir_configs,
+            &spark_data.matrix,
+            spark_data.setup.hash_config,
+        );
+        ensure!(
+            matrix_transcript.narg_string == spark_data.setup.transcript.narg_string,
+            "SPARK matrix does not match the commitments in the setup"
+        );
+
+        let mut merlin = Bn254Field::prover_state(
+            spark_data.setup.hash_config,
             &DomainSeparator::protocol(&self.whir_configs)
                 .session(&spark_data.setup.transcript.narg_string)
                 .instance(&batch.hash_bytes()?),
-            TranscriptSponge::from_config(spark_data.setup.hash_config),
         );
 
         let request: SparkColQuery = if batch.queries.len() == 1 {
@@ -175,6 +194,7 @@ impl SparkProverScheme {
         prove_spark(
             &mut merlin,
             spark_data,
+            witnesses,
             &e_values,
             claimed_value,
             &memory,
@@ -231,6 +251,7 @@ fn compute_e_values(
 fn prove_spark(
     merlin: &mut ProverState<TranscriptSponge>,
     data: &SparkProverContext,
+    witnesses: SparkWitnesses,
     e_values: &EValuesForMatrix,
     claimed_value: FieldElement,
     memory: &Memory,
@@ -244,8 +265,9 @@ fn prove_spark(
     memory_checking(
         merlin,
         data,
+        witnesses,
         e_values,
-        &e_values_witness,
+        e_values_witness,
         memory,
         whir_configs,
         &folding_randomness,
@@ -259,8 +281,9 @@ fn prove_spark(
 fn memory_checking(
     merlin: &mut ProverState<TranscriptSponge>,
     data: &SparkProverContext,
+    witnesses: SparkWitnesses,
     e_values: &EValuesForMatrix,
-    e_values_witness: &WhirWitness,
+    e_values_witness: WhirWitness,
     memory: &Memory,
     whir_configs: &SparkWhirConfigs,
     folding_randomness: &[FieldElement],
@@ -275,7 +298,7 @@ fn memory_checking(
         &data.matrix,
         e_values,
         e_values_witness,
-        &data.witnesses.vals_rs_ws_witness,
+        witnesses.vals_rs_ws_witness,
         whir_configs,
         &challenges,
         folding_randomness,
@@ -290,7 +313,7 @@ fn memory_checking(
             final_timestamp: final_row_field,
             whir_config:     &whir_configs.row,
         },
-        &data.witnesses.final_row_ts_witness,
+        witnesses.final_row_ts_witness,
         &challenges,
     )?;
 
@@ -302,7 +325,7 @@ fn memory_checking(
             final_timestamp: final_col_field,
             whir_config:     &whir_configs.col,
         },
-        &data.witnesses.final_col_ts_witness,
+        witnesses.final_col_ts_witness,
         &challenges,
     )?;
 
@@ -320,7 +343,7 @@ fn sumcheck_and_its_proofs(
     let (sumcheck_final_folds, folding_randomness) =
         run_spark_sumcheck(merlin, mles, claimed_value)?;
 
-    merlin.prover_hint_ark(&[
+    merlin.prover_hints(&[
         sumcheck_final_folds[0],
         sumcheck_final_folds[1],
         sumcheck_final_folds[2],
@@ -338,8 +361,8 @@ fn prove_combined_rs_ws_product(
     merlin: &mut ProverState<TranscriptSponge>,
     matrix: &SparkMatrix,
     e_values: &EValuesForMatrix,
-    e_values_witness: &WhirWitness,
-    vals_rs_ws_witness: &WhirWitness,
+    e_values_witness: WhirWitness,
+    vals_rs_ws_witness: WhirWitness,
     whir_configs: &SparkWhirConfigs,
     challenges: &Challenges,
     folding_randomness: &[FieldElement],
@@ -398,10 +421,10 @@ fn prove_combined_rs_ws_product(
             .try_into()
             .expect("4 polys");
 
-    merlin.prover_hint_ark(&row_address_eval);
-    merlin.prover_hint_ark(&row_timestamp_eval);
-    merlin.prover_hint_ark(&col_address_eval);
-    merlin.prover_hint_ark(&col_timestamp_eval);
+    merlin.prover_hint(&row_address_eval);
+    merlin.prover_hint(&row_timestamp_eval);
+    merlin.prover_hint(&col_address_eval);
+    merlin.prover_hint(&col_timestamp_eval);
 
     let pairs: [(&[FieldElement], &[FieldElement]); 5] = [
         (&row_field, folding_randomness),
@@ -421,16 +444,18 @@ fn prove_combined_rs_ws_product(
             .try_into()
             .expect("5 polys");
 
-    merlin.prover_hint_ark(&row_field_at_fold);
-    merlin.prover_hint_ark(&read_row_at_fold);
-    merlin.prover_hint_ark(&col_field_at_fold);
-    merlin.prover_hint_ark(&read_col_at_fold);
-    merlin.prover_hint_ark(&vals_at_eval);
+    merlin.prover_hint(&row_field_at_fold);
+    merlin.prover_hint(&read_row_at_fold);
+    merlin.prover_hint(&col_field_at_fold);
+    merlin.prover_hint(&read_col_at_fold);
+    merlin.prover_hint(&vals_at_eval);
 
-    let fold_lf_for_vals_rs_ws = MultilinearExtension::new(folding_randomness.to_vec());
-    let eval_lf_for_vals_rs_ws = MultilinearExtension::new(evaluation_randomness.to_vec());
-    // Layout: linear_form-major, then poly. Polys: [vals, row_field, read_row,
+    // Layout: point-major, then poly. Polys: [vals, row_field, read_row,
     // col_field, read_col].
+    let vals_rs_ws_forms = batch_forms(&whir_configs.num_terms_5batched, 5, &[
+        folding_randomness,
+        evaluation_randomness,
+    ]);
     let vals_rs_ws_evaluations = [
         // fold_lf
         sumcheck_final_folds[0],
@@ -447,21 +472,9 @@ fn prove_combined_rs_ws_product(
     ];
     let _ = whir_configs.num_terms_5batched.prove(
         merlin,
-        &[
-            &Buffer::from(matrix.coo.val.as_slice()),
-            &Buffer::from(row_field),
-            &Buffer::from(read_row_field),
-            &Buffer::from(col_field),
-            &Buffer::from(read_col_field),
-        ],
-        vec![vals_rs_ws_witness],
-        vec![
-            Box::new(fold_lf_for_vals_rs_ws)
-                as Box<dyn whir::algebra::linear_form::LinearForm<FieldElement>>,
-            Box::new(eval_lf_for_vals_rs_ws)
-                as Box<dyn whir::algebra::linear_form::LinearForm<FieldElement>>,
-        ],
-        Buffer::from(Vec::from(vals_rs_ws_evaluations)),
+        vals_rs_ws_witness,
+        &form_refs(&vals_rs_ws_forms),
+        &vals_rs_ws_evaluations,
     );
 
     let (row_value_eval, col_value_eval) = tracing::info_span!("multilinear_extend_e_values")
@@ -471,11 +484,13 @@ fn prove_combined_rs_ws_product(
                 || multilinear_extend(&e_values.e_ry, evaluation_randomness),
             )
         });
-    merlin.prover_hint_ark(&row_value_eval);
-    merlin.prover_hint_ark(&col_value_eval);
+    merlin.prover_hint(&row_value_eval);
+    merlin.prover_hint(&col_value_eval);
 
-    let fold_lf = MultilinearExtension::new(folding_randomness.to_vec());
-    let eval_lf = MultilinearExtension::new(evaluation_randomness.to_vec());
+    let e_values_forms = batch_forms(&whir_configs.num_terms_2batched, 2, &[
+        folding_randomness,
+        evaluation_randomness,
+    ]);
     let evaluations = [
         sumcheck_final_folds[1],
         sumcheck_final_folds[2],
@@ -484,16 +499,9 @@ fn prove_combined_rs_ws_product(
     ];
     let _ = whir_configs.num_terms_2batched.prove(
         merlin,
-        &[
-            &Buffer::from(e_values.e_rx.as_slice()),
-            &Buffer::from(e_values.e_ry.as_slice()),
-        ],
-        vec![e_values_witness],
-        vec![
-            Box::new(fold_lf) as Box<dyn whir::algebra::linear_form::LinearForm<FieldElement>>,
-            Box::new(eval_lf) as Box<dyn whir::algebra::linear_form::LinearForm<FieldElement>>,
-        ],
-        Buffer::from(Vec::from(evaluations)),
+        e_values_witness,
+        &form_refs(&e_values_forms),
+        &evaluations,
     );
 
     Ok(())
@@ -505,10 +513,13 @@ fn commit_e_values(
     whir_configs: &SparkWhirConfigs,
     e_values: &EValuesForMatrix,
 ) -> WhirWitness {
-    whir_configs.num_terms_2batched.commit(merlin, &[
-        &Buffer::from(e_values.e_rx.as_slice()),
-        &Buffer::from(e_values.e_ry.as_slice()),
-    ])
+    whir_configs.num_terms_2batched.commit(
+        merlin,
+        batch_vector(&whir_configs.num_terms_2batched, &[
+            &e_values.e_rx,
+            &e_values.e_ry,
+        ]),
+    )
 }
 
 pub fn run_parallel_sumchecks(
@@ -599,7 +610,7 @@ pub fn run_parallel_sumchecks(
     let folded_b = b_mle[0] + (b_mle[1] - b_mle[0]) * sumcheck_randomness;
     let folded_c = c_mle[0] + (c_mle[1] - c_mle[0]) * sumcheck_randomness;
 
-    merlin.prover_hint_ark(&[folded_a, folded_b, folded_c]);
+    merlin.prover_hints(&[folded_a, folded_b, folded_c]);
 
     Ok((
         [folded_h, folded_a, folded_b, folded_c],

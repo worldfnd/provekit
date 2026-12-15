@@ -23,6 +23,7 @@ whir.workspace = true
 
 # 3rd party
 anyhow.workspace = true
+rand08.workspace = true
 tracing.workspace = true
 
 [lints]

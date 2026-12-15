@@ -5,11 +5,11 @@
 use {
     crate::{bytes::field_to_bytes_le, FieldElement, TranscriptSponge},
     provekit_common::{Base, Ext, FieldHash, HashConfig, ProofField},
-    whir::{algebra::embedding::Identity, protocols::whir::Config as GenericWhirConfig},
+    whir::{algebra::embedding::Identity, ProtocolConfig},
 };
 
 /// The WHIR config over the bn254 embedding.
-pub type WhirConfig = GenericWhirConfig<Identity<FieldElement>>;
+pub type WhirConfig = ProtocolConfig<Identity<FieldElement>>;
 
 /// bn254 proof field: the `Identity<Fr>` embedding (base == ext).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +36,6 @@ impl FieldHash for Bn254Field {
     }
 
     type Sponge = TranscriptSponge;
-
-    fn transcript_sponge(config: HashConfig) -> Self::Sponge {
-        TranscriptSponge::from_config(config)
-    }
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ pub mod prefix_covector;
 pub mod public_inputs;
 mod r1cs;
 pub mod sparse_matrix;
+pub mod transcript_sponge;
 pub mod u256_arith;
 pub mod utils;
 mod whir_r1cs;

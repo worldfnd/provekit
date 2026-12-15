@@ -26,8 +26,8 @@ pub struct Args {
     )]
     spark_dir: PathBuf,
 
-    /// path to the SPARK prover context (matrix + witnesses + setup) written
-    /// by `prepare --spark`
+    /// path to the SPARK prover context (matrix + setup) written by
+    /// `prepare --spark`
     #[argh(
         option,
         long = "spctx",

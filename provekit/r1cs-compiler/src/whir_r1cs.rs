@@ -1,6 +1,6 @@
 use {
     provekit_backend_bn254::{Bn254Field, FieldElement},
-    provekit_backend_goldilocks::GoldilocksField,
+    provekit_backend_goldilocks::{GoldilocksEfField, GoldilocksField},
     provekit_common::{
         FieldHash, HashConfig, WhirR1CSScheme, WitnessCommitmentMode, MIN_WHIR_NUM_VARIABLES, R1CS,
     },
@@ -30,19 +30,20 @@ fn commitment_dimensions_follow_witness_layers() {
     }
 }
 
+/// Derivation refuses parameters under which a protocol step misses the
+/// requested bits within the grinding budget, so a derived config meets its
+/// target.
 fn assert_configs_secure<P: FieldHash>(size: usize) {
     let witness = WhirR1CSScheme::<P>::new_witness_config_for_size(
         size,
         whir::hash::SHA2,
         WitnessCommitmentMode::default(),
     )
-    .unwrap();
-    let blinding = WhirR1CSScheme::<P>::new_blinding_config_for_size(size, whir::hash::SHA2);
-    witness
-        .validate()
-        .expect("valid witness security parameters");
-    assert_eq!(witness.security().target_security_bits, 128);
-    assert!(blinding.security_level(blinding.initial_committer.num_vectors(), 1) >= 128.0);
+    .expect("valid witness security parameters");
+    let blinding = WhirR1CSScheme::<P>::new_blinding_config_for_size(size, whir::hash::SHA2)
+        .expect("valid blinding security parameters");
+    assert_eq!(witness.params().bits, 128);
+    assert_eq!(blinding.params().bits, 128);
 }
 
 #[test]
@@ -51,4 +52,39 @@ fn commitment_configs_meet_security_target() {
         assert_configs_secure::<Bn254Field>(size);
         assert_configs_secure::<GoldilocksField>(size);
     }
+}
+
+/// Every witness size gets a commitment config in both modes, with and
+/// without a second witness stage.
+#[test]
+fn witness_configs_derive_at_every_size() {
+    fn check<P: FieldHash>() {
+        for mode in [
+            WitnessCommitmentMode::Standard,
+            WitnessCommitmentMode::ZeroKnowledge,
+        ] {
+            for m in MIN_WHIR_NUM_VARIABLES..=25 {
+                for challenges in [0, 1] {
+                    let scheme = WhirR1CSScheme::<P>::new_from_dimensions(
+                        (1 << m) + 1,
+                        8,
+                        8,
+                        1 << m,
+                        challenges,
+                        (0..challenges).collect(),
+                        false,
+                        HashConfig::Sha256,
+                        mode,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!("{mode:?}, 2^{m} witnesses, {challenges} challenges: {e}")
+                    });
+                    assert_eq!(scheme.m, m);
+                }
+            }
+        }
+    }
+    check::<Bn254Field>();
+    check::<GoldilocksField>();
+    check::<GoldilocksEfField>();
 }

@@ -1,5 +1,5 @@
 use {
-    super::{util::resolve_key_path, Command},
+    super::{mavros, util::resolve_key_path, Command},
     anyhow::{Context, Result},
     argh::FromArgs,
     provekit_backend_bn254::{Bn254Field, ProvekitProof, Verifier, Verify},
@@ -25,6 +25,10 @@ impl Command for Args {
     #[instrument(skip_all)]
     fn run(&self) -> Result<()> {
         let verifier_path = resolve_key_path(self.verifier_path.as_deref(), "pkv")?;
+
+        if let Some(field) = mavros::verifier_key_field(&verifier_path)? {
+            return mavros::verify(field, &verifier_path, &self.proof_path);
+        }
 
         let (verifier, proof) = rayon::join(
             || read::<Verifier>(&verifier_path).context("while reading Provekit Verifier"),

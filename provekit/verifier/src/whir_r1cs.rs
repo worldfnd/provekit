@@ -11,6 +11,7 @@ use {
             build_prefix_covectors, expand_powers, linear_form_refs, make_public_weight,
             OffsetCovector,
         },
+        transcript_sponge::InstanceBytes,
         utils::sumcheck::{
             calculate_eq, eval_cubic_poly, multiply_transposed_by_eq_alpha, transpose_r1cs_matrices,
         },
@@ -78,7 +79,7 @@ where
         );
 
         let public_inputs_hash = P::hash_public_inputs(self.hash_config, &public_inputs.0);
-        let instance = P::ext_to_bytes_le(&public_inputs_hash);
+        let instance = InstanceBytes(P::ext_to_bytes_le(&public_inputs_hash));
         let mut ds = self.create_domain_separator();
         if let Some(session) = session {
             ds.session_id = *session;
@@ -90,13 +91,23 @@ where
             #[cfg(debug_assertions)]
             pattern: proof.pattern.clone(),
         };
-        let mut arthur =
-            VerifierState::new(&ds, &whir_proof, P::transcript_sponge(self.hash_config));
+        let mut arthur = P::verifier_state(self.hash_config, &ds, &whir_proof);
 
-        let commitment_1 = self
-            .whir_witness
-            .receive_commitment(&mut arthur)
-            .map_err(|_| anyhow::anyhow!("Failed to parse commitment 1"))?;
+        // A two-stage witness is committed as the two halves of one joint
+        // opening; a single witness is committed on its own.
+        let (commitment_1, first_commitment) = if self.num_challenges > 0 {
+            let first = self
+                .joint_opening()?
+                .receive_first(&mut arthur)
+                .map_err(|_| anyhow::anyhow!("Failed to parse commitment 1"))?;
+            (None, Some(first))
+        } else {
+            let commitment = self
+                .whir_witness
+                .receive_commitment(&mut arthur)
+                .map_err(|_| anyhow::anyhow!("Failed to parse commitment 1"))?;
+            (Some(commitment), None)
+        };
 
         // Mirror the prover: the ext blinding commitment is absorbed immediately
         // after the (w1) witness commitment, before any challenge sampling.
@@ -105,11 +116,14 @@ where
             .receive_commitment(&mut arthur)
             .map_err(|_| anyhow::anyhow!("Failed to parse blinding commitment"))?;
 
-        let (commitment_2, logup_challenges) = if self.num_challenges > 0 {
-            let challenges: Vec<Ext<P>> = arthur.verifier_message_vec(self.num_challenges);
-            let commitment = self
-                .whir_witness
-                .receive_commitment(&mut arthur)
+        let (commitments, logup_challenges) = if let Some(first) = first_commitment {
+            // The witness holds its challenges, so they are drawn in the base
+            // field it is committed over and lifted for the binding check.
+            let embedding = <P::Embedding>::default();
+            let challenges: Vec<Base<P>> = arthur.verifier_message_vec(self.num_challenges);
+            let challenges: Vec<Ext<P>> = embedding.map_vec(challenges);
+            let commitment = first
+                .receive_second(&mut arthur)
                 .map_err(|_| anyhow::anyhow!("Failed to parse commitment 2"))?;
             (Some(commitment), Some(challenges))
         } else {
@@ -146,7 +160,7 @@ where
         let blinding_eval = data_from_sumcheck_verifier.blinding_eval;
         let blinding_weights = expand_powers::<4, _>(&data_from_sumcheck_verifier.alpha);
 
-        let (az_at_alpha, bz_at_alpha, cz_at_alpha) = if let Some(commitment_2) = commitment_2 {
+        let (az_at_alpha, bz_at_alpha, cz_at_alpha) = if let Some(commitments) = commitments {
             let forms = build_joint_forms(
                 self.m,
                 self.w1_size,
@@ -182,14 +196,8 @@ where
                 evaluations.push(challenge_eval);
             }
             let form_refs = linear_form_refs(&forms);
-            let final_claim = self
-                .whir_witness
-                .verify_pair(
-                    &mut arthur,
-                    [commitment_1, commitment_2],
-                    &form_refs,
-                    &evaluations,
-                )
+            let final_claim = commitments
+                .verify(&mut arthur, &form_refs, &evaluations)
                 .map_err(|_| anyhow::anyhow!("Joint WHIR verification failed"))?;
             final_claim
                 .verify(&form_refs)
@@ -222,6 +230,8 @@ where
             };
 
             let weight_refs = linear_form_refs(&weights);
+            let commitment_1 =
+                commitment_1.ok_or_else(|| anyhow::anyhow!("Missing single witness commitment"))?;
 
             let fc = self
                 .whir_witness
@@ -240,14 +250,15 @@ where
         {
             let blind_domain = self.blinding_domain_size();
             let blinding_covector = OffsetCovector::new(blinding_weights, 0, blind_domain);
+            let blinding_forms = [&blinding_covector as &dyn LinearForm<Ext<P>>];
             let fc_b = self
                 .whir_blinding
-                .verify(&mut arthur, &[&blinding_commitment], &[blinding_eval])
+                .verify(&mut arthur, blinding_commitment, &blinding_forms, &[
+                    blinding_eval,
+                ])
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed for blinding"))?;
-            fc_b.verify(std::iter::once(
-                &blinding_covector as &dyn LinearForm<Ext<P>>,
-            ))
-            .map_err(|_| anyhow::anyhow!("WHIR final-claim check failed for blinding"))?;
+            fc_b.verify(&blinding_forms)
+                .map_err(|_| anyhow::anyhow!("WHIR final-claim check failed for blinding"))?;
         }
 
         ensure!(

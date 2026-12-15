@@ -64,10 +64,6 @@ macro_rules! impl_goldilocks_field_hash {
             }
 
             type Sponge = TranscriptSponge;
-
-            fn transcript_sponge(config: HashConfig) -> Self::Sponge {
-                TranscriptSponge::from_config(config)
-            }
         }
     };
 }

@@ -24,14 +24,8 @@ use {
             linear_form::LinearForm,
         },
         buffer::Buffer,
-        protocols::{
-            params::{FoldingFactor, Mode, PowBudget, RateSchedule, SecuritySpec, TuningSpec},
-            zook::ProtocolConfig,
-        },
-        transcript::{
-            codecs::Empty, DomainSeparator, Proof, ProverState, VerificationResult,
-            VerifierMessage, VerifierState,
-        },
+        transcript::{codecs::Empty, DomainSeparator, Proof, VerificationResult, VerifierMessage},
+        DecodingRegime, JointOpeningConfig, Mode, Params, RateSchedule,
     },
 };
 
@@ -66,12 +60,12 @@ where
     let scheme =
         WhirR1CSScheme::<P>::new_for_r1cs(&r1cs, left.len(), 1, offsets, true, HASH, mode).unwrap();
     scheme.validate_joint_opening().unwrap();
-    assert_eq!(scheme.whir_witness.security().target_security_bits, 128);
+    assert_eq!(scheme.whir_witness.params().bits, 128);
     let instance = public.hash_bytes::<P>(HASH);
     let ds = scheme.create_domain_separator().instance(&instance);
-    let mut prover = ProverState::new(&ds, P::transcript_sponge(HASH));
-    let first = scheme
-        .commit(&mut prover, 4, r1cs.num_constraints(), left.clone(), true)
+    let mut prover = P::prover_state(HASH, &ds);
+    let mut first = scheme
+        .commit(&mut prover, 4, r1cs.num_constraints(), left.clone(), None)
         .unwrap();
     let mut challenges: Vec<Base<P>> = prover.verifier_message_vec(1);
     if matches!(change, Change::StageChallenge) {
@@ -80,7 +74,13 @@ where
     let right = multi_challenge_inverses_w2(&challenges, &left).unwrap();
     assert_eq!(right[0] * right[1], Base::<P>::ONE);
     let second = scheme
-        .commit(&mut prover, 4, r1cs.num_constraints(), right.clone(), false)
+        .commit(
+            &mut prover,
+            4,
+            r1cs.num_constraints(),
+            right.clone(),
+            Some(&mut first),
+        )
         .unwrap();
     let mut full_witness = left;
     full_witness.extend(right);
@@ -157,12 +157,8 @@ fn check_spark(queries: SparkQueryData<Bn254Field>) {
     cols.resize(32, 0);
     values.resize(32, FieldElement::ZERO);
     let matrix = SparkMatrix::new(rows, cols, values, 16, 2 * columns);
-    let (setup, witnesses) = preprocess_spark(&matrix, HASH);
-    let context = SparkProverContext {
-        matrix,
-        witnesses,
-        setup,
-    };
+    let setup = preprocess_spark(&matrix, HASH);
+    let context = SparkProverContext { matrix, setup };
     let scheme = SparkProverScheme {
         whir_configs:      context.setup.whir_configs.clone(),
         matrix_dimensions: context.setup.matrix_dimensions.clone(),
@@ -197,20 +193,22 @@ fn check_base_field_pair(mode: Mode) {
     type P = GoldilocksField;
     type F = Field64_3;
     P::register();
-    let n = 256;
-    let source = ProtocolConfig::<<P as provekit_common::ProofField>::Embedding>::derive(
-        SecuritySpec::new(128)
-            .with_mode(mode)
-            .with_pow_budget(PowBudget::per_slot(10))
-            .with_hash(HASH.engine_id()),
-        TuningSpec {
-            vector_size:           n,
-            starting_log_inv_rate: 2,
-            folding_factor:        FoldingFactor::Constant(2),
-            rate_schedule:         RateSchedule::Stepping,
-        },
-    )
-    .unwrap();
+    // The smallest size at which a zero-knowledge plan with these folding
+    // factors keeps a folding round, which a joint opening needs.
+    let n = 1024;
+    let source =
+        JointOpeningConfig::<<P as provekit_common::ProofField>::Embedding>::derive(Params {
+            mode,
+            regime: DecodingRegime::Johnson,
+            bits: 128,
+            pow: 10,
+            hash: HASH.engine_id(),
+            size: n,
+            rate: 2,
+            folds: [2, 2],
+            schedule: RateSchedule::Stepping,
+        })
+        .unwrap();
     let e = F::new(Field64::ZERO, Field64::ONE, Field64::ZERO);
     let forms = [
         JointLinearForm::new(
@@ -232,23 +230,21 @@ fn check_base_field_pair(mode: Mode) {
     let mut right = vec![Field64::ZERO; n];
     right[..2].copy_from_slice(&[5, 7].map(Field64::from));
     let ds = DomainSeparator::protocol(&"provekit-joint-forms").instance(&Empty);
-    let mut prover = ProverState::new(&ds, P::transcript_sponge(HASH));
-    let first = source.commit(&mut prover, Buffer::from(left));
+    let mut prover = P::prover_state(HASH, &ds);
+    let first = source.commit_first(&mut prover, Buffer::from(left));
     let challenge: F = prover.verifier_message();
-    let second = source.commit(&mut prover, Buffer::from(right));
-    let result = source
-        .prove_pair(&mut prover, [first, second], &refs, &values)
-        .unwrap();
+    let both = first.commit_second(&mut prover, Buffer::from(right));
+    let result = both.prove(&mut prover, &refs, &values);
     prover.prover_message(&F::from(987));
     let proof = prover.proof();
 
     let verify = |proof: &Proof, values: &[F]| -> VerificationResult<()> {
-        let mut verifier = VerifierState::new(&ds, proof, P::transcript_sponge(HASH));
-        let first = source.receive_commitment(&mut verifier)?;
+        let mut verifier = P::verifier_state(HASH, &ds, proof);
+        let first = source.receive_first(&mut verifier)?;
         let received: F = verifier.verifier_message();
         assert_eq!(received, challenge);
-        let second = source.receive_commitment(&mut verifier)?;
-        let final_claim = source.verify_pair(&mut verifier, [first, second], &refs, values)?;
+        let both = first.receive_second(&mut verifier)?;
+        let final_claim = both.verify(&mut verifier, &refs, values)?;
         assert_eq!(final_claim.evaluation_point, result.evaluation_point);
         final_claim.verify(&refs)?;
         let trailing: F = verifier.prover_message()?;
@@ -329,14 +325,14 @@ fn single_stage_proofs_open_one_witness() {
         scheme.validate_joint_opening().unwrap();
         let instance = public.hash_bytes::<P>(HASH);
         let ds = scheme.create_domain_separator().instance(&instance);
-        let mut prover = ProverState::new(&ds, P::transcript_sponge(HASH));
+        let mut prover = P::prover_state(HASH, &ds);
         let committed = scheme
             .commit(
                 &mut prover,
                 r1cs.num_witnesses(),
                 r1cs.num_constraints(),
                 witness.clone(),
-                true,
+                None,
             )
             .unwrap();
         let proof = scheme

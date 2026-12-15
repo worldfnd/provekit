@@ -1,6 +1,7 @@
 mod analyze_pkp;
 mod circuit_stats;
 mod generate_gnark_inputs;
+mod mavros;
 pub mod prepare;
 mod prove;
 mod prove_spark;

@@ -52,7 +52,10 @@ pub fn ordered_mavros_inputs(
     Ok((flatten_param_vec(&params), declared_return))
 }
 
-fn ordered_value(abi_type: &AbiType, value: &InputValue) -> Result<InputValueOrdered> {
+fn ordered_value(
+    abi_type: &AbiType,
+    value: &InputValue,
+) -> Result<InputValueOrdered<FieldElement>> {
     Ok(match (value, abi_type) {
         (InputValue::Field(elem), _) => InputValueOrdered::Field(super::noir_to_native(*elem)),
         (InputValue::Vec(vec_elements), AbiType::Array { typ, length }) => {

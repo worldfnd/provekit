@@ -1,5 +1,5 @@
 //! Public-input, return and artifact regressions on `noir-examples/power`
-//! (`fn main(x: Field, y: pub Field) -> pub Field`), whose Mavros artifact is
+//! (`fn main(x: u64, y: pub u64) -> pub u64`), whose Mavros artifact is
 //! committed next to it. Regenerate it with the pinned Mavros revision:
 //! `mavros compile <dir> --output <dir>/program.mavros`.
 

@@ -1,5 +1,5 @@
 use {
-    crate::utils::{read_hint, HALF},
+    crate::utils::{read_hints, HALF},
     anyhow::{ensure, Result},
     ark_std::{One, Zero},
     provekit_backend_bn254::{FieldElement, TranscriptSponge},
@@ -148,7 +148,7 @@ pub fn run_parallel_sumchecks_verifier(
         claimed_values[2] = eval_quadratic_poly(c_coeffs, alpha_i);
     }
 
-    let folded: [FieldElement; 3] = read_hint(arthur, "parallel sumcheck folded values")?;
+    let folded: [FieldElement; 3] = read_hints(arthur, "parallel sumcheck folded values")?;
 
     Ok((claimed_values, folded, folding_randomness))
 }

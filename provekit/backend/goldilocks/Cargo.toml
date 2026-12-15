@@ -15,12 +15,13 @@ provekit-common.workspace = true
 # Cryptography and proof systems
 ark-ff.workspace = true
 ark-serialize.workspace = true
-spongefish = { workspace = true, features = ["blake3", "keccak"] }
+spongefish.workspace = true
 whir.workspace = true
 
 # 3rd party
 blake3.workspace = true
 sha2.workspace = true
+sha2-digest011.workspace = true
 sha3.workspace = true
 
 [lints]

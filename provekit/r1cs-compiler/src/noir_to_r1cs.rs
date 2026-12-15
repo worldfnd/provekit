@@ -1084,10 +1084,9 @@ mod tests {
     fn r1cs_accepts(circuit: &Circuit<NoirElement>, acir_values: &[(u32, NoirElement)]) -> bool {
         use {
             acir::native_types::WitnessMap,
-            provekit_backend_bn254::{
-                solve_witness_vec, witness::LayerScheduler, TranscriptSponge,
-            },
-            whir::transcript::{codecs::Empty, DomainSeparator, ProverState},
+            provekit_backend_bn254::{solve_witness_vec, witness::LayerScheduler, Bn254Field},
+            provekit_common::{FieldHash, HashConfig},
+            whir::transcript::{codecs::Empty, DomainSeparator},
         };
 
         let (r1cs, _, builders) = noir_to_r1cs(circuit).expect("circuit should compile");
@@ -1099,7 +1098,7 @@ mod tests {
         );
         let mut witness = vec![None; r1cs.num_witnesses()];
         let ds = DomainSeparator::protocol(&()).instance(&Empty);
-        let mut transcript = ProverState::new(&ds, TranscriptSponge::default());
+        let mut transcript = Bn254Field::prover_state(HashConfig::default(), &ds);
         let layers = LayerScheduler::new(&builders).build_layers();
         solve_witness_vec(&mut witness, layers, &acir_map, &mut transcript)
             .expect("witness should solve");

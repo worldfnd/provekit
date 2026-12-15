@@ -13,10 +13,10 @@ use {
         HashConfig, WhirR1CSProof,
     },
     serde::{Deserialize, Serialize},
-    whir::{algebra::embedding::Identity, protocols::whir::Witness},
+    whir::{algebra::embedding::Identity, CommittedWitness},
 };
 
-pub type WhirWitness = Witness<FieldElement, Identity<FieldElement>>;
+pub type WhirWitness = CommittedWitness<Identity<FieldElement>>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
@@ -162,21 +162,19 @@ impl From<SparkMatrixSerde> for SparkMatrix {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// Prover state of the commitments to the matrix, each consumed by one
+/// opening. WHIR keeps this state in memory only, so the prover rebuilds it
+/// from the matrix.
 pub struct SparkWitnesses {
-    #[serde(with = "crate::serde_whir_witness")]
     pub vals_rs_ws_witness:   WhirWitness,
-    #[serde(with = "crate::serde_whir_witness")]
     pub final_row_ts_witness: WhirWitness,
-    #[serde(with = "crate::serde_whir_witness")]
     pub final_col_ts_witness: WhirWitness,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SparkProverContext {
-    pub matrix:    SparkMatrix,
-    pub witnesses: SparkWitnesses,
-    pub setup:     SparkSetup,
+    pub matrix: SparkMatrix,
+    pub setup:  SparkSetup,
 }
 
 impl FileFormat for SparkProverContext {

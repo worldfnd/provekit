@@ -16,24 +16,17 @@ use {
         utils::{next_power_of_two, serde_hex},
         HashConfig, PublicInputs, R1CS,
     },
-    serde::{Deserialize, Serialize},
+    serde::{Deserialize, Deserializer, Serialize},
+    std::sync::OnceLock,
     whir::{
-        algebra::embedding::Identity,
+        algebra::embedding::{Embedding, Identity},
         engines::EngineId,
-        parameters::ProtocolParameters,
-        protocols::{
-            params::{
-                DecodingRegime, FoldingFactor, KneeWeight, Mode, PowBudget, RateSchedule,
-                SecuritySpec, TuningSpec,
-            },
-            whir::Config as GenericWhirConfig,
-            zook::ProtocolConfig as ZookConfig,
-        },
-        transcript,
+        transcript, DecodingRegime, DeriveError, JointOpeningConfig, KneeWeight, Mode, Params,
+        ProtocolConfig, RateSchedule,
     },
 };
 
-/// Hiding property of the zook witness commitment. Chosen when the scheme is
+/// Hiding property of the witness commitment. Chosen when the scheme is
 /// built (`prepare --witness-mode`) and recorded in `whir_witness`, so proving
 /// and verifying follow it without further configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,11 +59,23 @@ impl std::str::FromStr for WitnessCommitmentMode {
     }
 }
 
-/// Adaptive per-round rate schedule at the balanced (0.5) prover-time /
-/// proof-size knee.
-const ZOOK_RATE_SCHEDULE: RateSchedule = RateSchedule::Adaptive {
-    knee_weight: KneeWeight::DEFAULT,
-};
+/// Knee weight of the witness commitment's adaptive per-round rate schedule:
+/// the balanced point between prover time and proof size.
+const WITNESS_KNEE_WEIGHT: f64 = 0.5;
+
+/// Log inverse rate at which the witness commitment's capped schedule stops
+/// growing.
+const WITNESS_RATE_CAP: u32 = 4;
+
+/// Rate schedules of the witness commitment, in order of preference. Over a
+/// 192-bit challenge field the adaptive planner finds no zero-knowledge
+/// schedule at some witness sizes where a capped schedule exists.
+fn witness_rate_schedules() -> [RateSchedule; 2] {
+    [
+        RateSchedule::Adaptive(KneeWeight::from(WITNESS_KNEE_WEIGHT)),
+        RateSchedule::Capped(WITNESS_RATE_CAP),
+    ]
+}
 
 /// Target security level for the witness and blinding commitments, in bits.
 const WHIR_SECURITY_BITS: u32 = 128;
@@ -97,25 +102,76 @@ const MIN_BLINDING_NUM_VARIABLES: usize = WHIR_INITIAL_FOLDING_FACTOR + WHIR_FOL
 /// non-trivial.
 const MIN_SUMCHECK_NUM_VARIABLES: usize = 1;
 
-/// Shared WHIR security profile for ProveKit commitments.
+/// Shared WHIR security profile for ProveKit commitments to a vector of `size`
+/// elements.
 ///
 /// Uses 128-bit security under the Johnson bound, rate 2, folding factor 3,
 /// and 10 proof-of-work bits.
-pub fn whir_protocol_params(hash_id: EngineId, batch_size: usize) -> ProtocolParameters {
-    ProtocolParameters {
-        decoding_regime: whir::protocols::params::DecodingRegime::Johnson,
-        security_level: 128,
-        pow_bits: 10,
-        initial_folding_factor: WHIR_INITIAL_FOLDING_FACTOR,
-        folding_factor: WHIR_FOLDING_FACTOR,
-        starting_log_inv_rate: 2,
-        batch_size,
-        hash_id,
+pub const fn whir_protocol_params(
+    hash_id: EngineId,
+    size: usize,
+    mode: Mode,
+    schedule: RateSchedule,
+) -> Params {
+    Params {
+        mode,
+        regime: DecodingRegime::Johnson,
+        bits: WHIR_SECURITY_BITS,
+        pow: WHIR_POW_BITS,
+        hash: hash_id,
+        size,
+        rate: WHIR_STARTING_LOG_INV_RATE,
+        folds: [WHIR_INITIAL_FOLDING_FACTOR, WHIR_FOLDING_FACTOR],
+        schedule,
+    }
+}
+
+/// Joint-opening parameters of a two-stage witness, derived on first use from
+/// the witness parameters. Not part of the scheme's identity: it is skipped by
+/// serialization and equal to every other cache.
+pub struct JointOpeningCache<P: ProofField>(OnceLock<JointOpeningConfig<P::Embedding>>);
+
+impl<P: ProofField> Default for JointOpeningCache<P> {
+    fn default() -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl<P: ProofField> Clone for JointOpeningCache<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P: ProofField> std::fmt::Debug for JointOpeningCache<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("JointOpeningCache")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl<P: ProofField> PartialEq for JointOpeningCache<P> {
+    fn eq(&self, _other: &Self) -> bool {
+        true
     }
 }
 
 /// Type alias for the whir domain separator used in provekit's outer protocol.
 type WhirDomainSeparator = transcript::DomainSeparator<'static, ()>;
+
+/// Deserialize a WHIR config with `P`'s engines registered. WHIR rebuilds a
+/// config from its serialized parameters, which looks up the field's NTT and
+/// the hash engine in the global registries.
+fn deserialize_config<'de, P, M, D>(deserializer: D) -> Result<ProtocolConfig<M>, D::Error>
+where
+    P: FieldHash,
+    M: Embedding + Default,
+    D: Deserializer<'de>,
+{
+    P::register();
+    ProtocolConfig::deserialize(deserializer)
+}
 
 /// SHA3-256 hash of a serialized R1CS instance, used to bind the Fiat-Shamir
 /// transcript to a concrete circuit.
@@ -148,7 +204,7 @@ impl R1csHash {
 ///   full proof ZK — the alpha, public-input, and challenge evaluations are
 ///   still sent in the clear.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
+#[serde(bound(serialize = "", deserialize = "P: FieldHash"))]
 pub struct WhirR1CSScheme<P: ProofField> {
     pub m:                 usize,
     pub w1_size:           usize,
@@ -157,13 +213,18 @@ pub struct WhirR1CSScheme<P: ProofField> {
     pub num_challenges:    usize,
     pub challenge_offsets: Vec<usize>,
     pub has_public_inputs: bool,
-    /// Base-field witness commitment, via zook. Two-stage witnesses open
-    /// jointly.
-    pub whir_witness:      ZookConfig<P::Embedding>,
+    /// Base-field witness commitment. Two-stage witnesses commit each stage
+    /// with these per-stage parameters and open jointly (see
+    /// [`Self::joint_opening`]).
+    #[serde(deserialize_with = "deserialize_config::<P, _, _>")]
+    pub whir_witness:      ProtocolConfig<P::Embedding>,
     /// Separate ext-field commitment to the Spartan blinding polynomial `g`;
     /// masking the ext-valued sumcheck rounds needs ext randomness, so `g`
     /// cannot ride on the base witness commitment.
-    pub whir_blinding:     GenericWhirConfig<Identity<Ext<P>>>,
+    #[serde(deserialize_with = "deserialize_config::<P, _, _>")]
+    pub whir_blinding:     ProtocolConfig<Identity<Ext<P>>>,
+    #[serde(skip)]
+    pub joint_opening:     JointOpeningCache<P>,
     pub r1cs_hash:         R1csHash,
     /// Hash configuration for Merkle commitments, Fiat-Shamir sponge, and
     /// public-input instance binding. Source of truth; the WHIR engine ID
@@ -178,8 +239,19 @@ impl<P: ProofField> WhirR1CSScheme<P> {
     }
 
     /// Return the Spartan-blinding commitment domain size.
-    pub fn blinding_domain_size(&self) -> usize {
-        1usize << self.whir_blinding.initial_num_variables()
+    pub const fn blinding_domain_size(&self) -> usize {
+        self.whir_blinding.params().size
+    }
+
+    /// Parameters for committing the two witness stages separately and opening
+    /// them together. Each stage has the size of `whir_witness`.
+    pub fn joint_opening(&self) -> anyhow::Result<&JointOpeningConfig<P::Embedding>> {
+        if let Some(config) = self.joint_opening.0.get() {
+            return Ok(config);
+        }
+        let config = JointOpeningConfig::derive(*self.whir_witness.params())
+            .map_err(|e| anyhow::anyhow!("Invalid joint opening parameters: {e}"))?;
+        Ok(self.joint_opening.0.get_or_init(|| config))
     }
 
     /// Reject a missing or extra witness commitment before indexing
@@ -230,12 +302,10 @@ impl<P: FieldHash> WhirR1CSScheme<P> {
                 "Challenge offset exceeds the second commitment block"
             );
             anyhow::ensure!(
-                self.whir_witness.tuning().vector_size == block_size,
+                self.whir_witness.params().size == block_size,
                 "Joint opening source size does not match the witness block"
             );
-            self.whir_witness
-                .validate_pair()
-                .map_err(|_| anyhow::anyhow!("Invalid joint opening parameters"))?;
+            self.joint_opening()?;
         }
         Ok(())
     }
@@ -303,12 +373,14 @@ impl<P: FieldHash> WhirR1CSScheme<P> {
             m,
             m_0,
             a_num_terms: next_power_of_two(a_num_entries),
-            whir_witness: Self::new_witness_config_for_size(
+            whir_witness: Self::witness_config(
                 m,
                 hash_config.engine_id(),
                 witness_mode,
+                num_challenges > 0,
             )?,
-            whir_blinding: Self::new_blinding_config_for_size(m_0, hash_config.engine_id()),
+            whir_blinding: Self::new_blinding_config_for_size(m_0, hash_config.engine_id())?,
+            joint_opening: JointOpeningCache::default(),
             w1_size,
             num_challenges,
             challenge_offsets,
@@ -320,45 +392,61 @@ impl<P: FieldHash> WhirR1CSScheme<P> {
         Ok(scheme)
     }
 
-    /// Build the zook witness config: commits in `P`'s base field, opens at
+    /// Build the witness config: commits in `P`'s base field, opens at
     /// extension-field points.
     pub fn new_witness_config_for_size(
         num_variables: usize,
         hash_id: EngineId,
         witness_mode: WitnessCommitmentMode,
-    ) -> anyhow::Result<ZookConfig<P::Embedding>> {
+    ) -> anyhow::Result<ProtocolConfig<P::Embedding>> {
+        Self::witness_config(num_variables, hash_id, witness_mode, false)
+    }
+
+    /// Derive the witness config under the first rate schedule that supports
+    /// it and, for a two-stage witness, the joint opening of both stages.
+    fn witness_config(
+        num_variables: usize,
+        hash_id: EngineId,
+        witness_mode: WitnessCommitmentMode,
+        two_stage: bool,
+    ) -> anyhow::Result<ProtocolConfig<P::Embedding>> {
         P::register();
         let nv = num_variables.max(MIN_WHIR_NUM_VARIABLES);
-        let security = SecuritySpec {
-            mode: witness_mode.into(),
-            decoding_regime: DecodingRegime::Johnson,
-            target_security_bits: WHIR_SECURITY_BITS,
-            pow_budget: PowBudget::per_slot(WHIR_POW_BITS),
-            hash_id,
+        let derive = |schedule| {
+            let params = whir_protocol_params(hash_id, 1 << nv, witness_mode.into(), schedule);
+            let config = ProtocolConfig::<P::Embedding>::derive(params)?;
+            if two_stage {
+                JointOpeningConfig::<P::Embedding>::derive(params)?;
+            }
+            Ok::<_, DeriveError>(config)
         };
-        let tuning = TuningSpec {
-            vector_size:           1 << nv,
-            starting_log_inv_rate: WHIR_STARTING_LOG_INV_RATE,
-            folding_factor:        FoldingFactor::ConstantFromSecondRound {
-                initial: WHIR_INITIAL_FOLDING_FACTOR,
-                rest:    WHIR_FOLDING_FACTOR,
-            },
-            rate_schedule:         ZOOK_RATE_SCHEDULE,
-        };
-        ZookConfig::<P::Embedding>::derive(security, tuning).map_err(|e| {
-            anyhow::anyhow!("zook witness config derivation failed at {nv} variables: {e}")
-        })
+        let [preferred, fallback] = witness_rate_schedules();
+        derive(preferred)
+            .or_else(|error| derive(fallback).map_err(|_| error))
+            .map_err(|e| {
+                anyhow::anyhow!("WHIR witness config derivation failed at {nv} variables: {e}")
+            })
     }
 
     /// Build the WHIR config for the blinding polynomial `g`: its `4 * m_0`
-    /// cubic coefficients committed in the ext field via `Identity`.
+    /// cubic coefficients committed in the ext field via `Identity`. The
+    /// commitment is non-hiding and steps its rate by the folding factor each
+    /// round.
     pub fn new_blinding_config_for_size(
         m_0: usize,
         hash_id: EngineId,
-    ) -> GenericWhirConfig<Identity<Ext<P>>> {
+    ) -> anyhow::Result<ProtocolConfig<Identity<Ext<P>>>> {
         P::register();
         let nv_blind = next_power_of_two(4 * m_0).max(MIN_BLINDING_NUM_VARIABLES);
-        GenericWhirConfig::<Identity<Ext<P>>>::new(1 << nv_blind, &whir_protocol_params(hash_id, 1))
+        let params = whir_protocol_params(
+            hash_id,
+            1 << nv_blind,
+            Mode::Standard,
+            RateSchedule::Stepping,
+        );
+        ProtocolConfig::<Identity<Ext<P>>>::derive(params).map_err(|e| {
+            anyhow::anyhow!("WHIR blinding config derivation failed at {nv_blind} variables: {e}")
+        })
     }
 }
 

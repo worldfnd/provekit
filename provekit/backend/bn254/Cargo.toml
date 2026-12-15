@@ -32,7 +32,6 @@ ntt.workspace = true
 poseidon2.workspace = true
 skyscraper.workspace = true
 spongefish.workspace = true
-spongefish-pow.workspace = true
 whir.workspace = true
 
 # 3rd party
@@ -43,6 +42,7 @@ postcard.workspace = true
 rayon.workspace = true
 serde.workspace = true
 sha2.workspace = true
+sha2-digest011.workspace = true
 sha3.workspace = true
 tracing.workspace = true
 zerocopy.workspace = true

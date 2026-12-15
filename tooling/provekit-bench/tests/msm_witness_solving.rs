@@ -16,8 +16,9 @@ use {
     provekit_backend_bn254::{
         ec_scalar_mul, solve_witness_vec,
         witness::{ConstantOrR1CSWitness, LayerScheduler, WitnessBuilder},
-        FieldElement, NoirElement, TranscriptSponge,
+        Bn254Field, FieldElement, NoirElement, TranscriptSponge,
     },
+    provekit_common::{FieldHash, HashConfig},
     provekit_r1cs_compiler::{
         msm::{
             add_msm_with_curve,
@@ -80,7 +81,7 @@ fn check_r1cs_satisfaction(
 /// Create a dummy transcript for witness solving (no challenges needed).
 fn dummy_transcript() -> ProverState<TranscriptSponge> {
     let ds = DomainSeparator::protocol(&()).instance(&Empty);
-    ProverState::new(&ds, TranscriptSponge::default())
+    Bn254Field::prover_state(HashConfig::default(), &ds)
 }
 
 /// Solve all witness builders given initial witness values.

@@ -9,7 +9,7 @@ Reference for this implementation
     - Compiles the circuit and writes the prover/verifier artifacts (`.pkp`, `.pkv`).
     - With `--spark`, also runs SPARK preprocessing once: the SPARK setup is
       folded into the verifier key (`.pkv`) and the bundled SPARK prover
-      context (matrix, witnesses, setup) is written to `.spctx`.
+      context (matrix, setup) is written to `.spctx`.
 
 2. Provekit prove step
     - Runs the provekit prover and obtains the Noir proof plus the deferred

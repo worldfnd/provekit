@@ -44,14 +44,12 @@ pub struct Poseidon2Wrapper;
 impl Permutation<128> for Poseidon2Wrapper {
     type U = u8;
 
-    fn permute(&self, state: &[u8; 128]) -> [u8; 128] {
+    fn permute_mut(&self, state: &mut [u8; 128]) {
         let inputs: [Fr; 4] = std::array::from_fn(|i| bytes_to_field(&state[i * 32..(i + 1) * 32]));
         let output = poseidon2_permutation(&inputs);
-        let mut out = [0u8; 128];
         for (i, fe) in output.iter().enumerate() {
-            out[i * 32..(i + 1) * 32].copy_from_slice(&field_to_bytes_le(*fe));
+            state[i * 32..(i + 1) * 32].copy_from_slice(&field_to_bytes_le(*fe));
         }
-        out
     }
 }
 

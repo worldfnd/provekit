@@ -10,6 +10,7 @@ members = [
   "provekit/common",
   "provekit/backend/bn254",
   "provekit/backend/goldilocks",
+  "provekit/mavros-frontend",
   "provekit/r1cs-compiler",
   "provekit/prover",
   "provekit/verifier",
@@ -28,7 +29,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 authors = [
   "Remco Bloemen <remco@world.org>",
   "Philipp Sippl <philipp@world.org>",
@@ -107,6 +108,7 @@ provekit-cli = { path = "tooling/cli" }
 provekit-common = { path = "provekit/common" }
 provekit-ffi = { path = "tooling/provekit-ffi" }
 provekit-gnark = { path = "tooling/provekit-gnark" }
+provekit-mavros = { path = "provekit/mavros-frontend" }
 provekit-prover = { path = "provekit/prover", default-features = false }
 provekit-r1cs-compiler = { path = "provekit/r1cs-compiler" }
 provekit-spark = { path = "provekit/spark" }
@@ -151,6 +153,9 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # blake3 engine is built against digest 0.10. Bumping breaks compilation.
 blake3 = "=1.8.3"
 sha2 = { version = "0.10.9", features = ["asm"] }
+# spongefish 0.9's digest bridge is built against digest 0.11; the `whir` hash
+# engines and the public-input hashing stay on digest 0.10 (`sha2` above).
+sha2-digest011 = { package = "sha2", version = "0.11" }
 sha3 = "0.10"
 tempfile = "3"
 test-case = "3.3.1"
@@ -207,11 +212,12 @@ ark-ff = { version = "0.6", features = ["asm", "std"] }
 ark-poly = "0.6"
 ark-serialize = "0.6"
 ark-std = { version = "0.6", features = ["std"] }
-mavros-vm = { git = "https://github.com/reilabs/mavros", rev = "c445d5dcfe70230b26faa19f7d62d7fa254b1bec" }
-mavros-artifacts = { git = "https://github.com/reilabs/mavros", rev = "c445d5dcfe70230b26faa19f7d62d7fa254b1bec" }
-spongefish = { package = "provekit-spongefish", version = "=0.2.0", features = [
-  "ark-ff",
-  "sha2",
-] }
-spongefish-pow = { package = "provekit-spongefish-pow", version = "=0.2.0" }
-whir = { git = "https://github.com/worldfnd/whir.git", rev = "d2b16529d0a4fad4f53d088281e9062898d35f5b", features = ["tracing", "rs_in_order"] }
+mavros-vm = { git = "https://github.com/reilabs/mavros", rev = "d370dedf97440acc16f725618b4f7694928c7ac6" }
+mavros-artifacts = { git = "https://github.com/reilabs/mavros", rev = "d370dedf97440acc16f725618b4f7694928c7ac6" }
+# The Noir fork's ABI crate, the one Mavros artifacts are written with. It sits beside the upstream
+# `noirc_abi` above, which the Noir front end uses.
+mavros-noirc-abi = { package = "noirc_abi", git = "https://github.com/worldfnd/noir", rev = "7c77f02746382cc45530423b1a59a773c962c9af" }
+# The big integers the fork's ABI crate carries entry-point values in.
+noir-bigint = { package = "num-bigint", version = "0.5" }
+spongefish = { version = "0.9.0", features = ["keccak"] }
+whir = { git = "https://github.com/worldfnd/whir.git", rev = "6f8c499e64d004a9cff98f25e904939f96842780", features = ["tracing"] }

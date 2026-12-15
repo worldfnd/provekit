@@ -2,23 +2,28 @@
 //!
 //! Instead of making every function generic over a sponge type parameter,
 //! we use a single enum that delegates to the concrete sponge at runtime.
-//! The branch cost is negligible — the sponge is called O(log n) times
-//! per proof for Fiat-Shamir challenges, not in a tight inner loop.
+//! The branch cost is negligible next to the hashing itself.
 
 use {
     crate::{poseidon2::Poseidon2Sponge, skyscraper::SkyscraperSponge},
-    provekit_common::HashConfig,
-    spongefish::{instantiations, DuplexSpongeInterface},
+    provekit_common::{
+        transcript_sponge::{selected_hash_config, Blake3Sponge},
+        HashConfig,
+    },
+    spongefish::{instantiations, DuplexSpongeInit, DuplexSpongeInterface},
     std::fmt,
 };
+
+/// SHA-256 as a duplex sponge, through spongefish's digest bridge.
+type Sha256Sponge = instantiations::Hash<sha2_digest011::Sha256>;
 
 /// Fiat-Shamir transcript sponge, selected at runtime by [`HashConfig`].
 ///
 /// Delegates all [`DuplexSpongeInterface`] calls to the active variant.
 #[derive(Clone)]
 pub enum TranscriptSponge {
-    Sha256(instantiations::SHA256),
-    Blake3(instantiations::Blake3),
+    Sha256(Sha256Sponge),
+    Blake3(Blake3Sponge),
     Keccak(instantiations::Keccak),
     Skyscraper(SkyscraperSponge),
     Poseidon2(Poseidon2Sponge),
@@ -37,21 +42,30 @@ impl fmt::Debug for TranscriptSponge {
 }
 
 impl TranscriptSponge {
-    /// Create a sponge matching the given hash configuration.
-    pub fn from_config(config: HashConfig) -> Self {
+    /// Create the sponge matching `config`, seeded by `session_id`.
+    pub fn from_config(config: HashConfig, session_id: &[u8; 32]) -> Self {
         match config {
-            HashConfig::Sha256 => Self::Sha256(Default::default()),
-            HashConfig::Blake3 => Self::Blake3(Default::default()),
-            HashConfig::Keccak => Self::Keccak(Default::default()),
-            HashConfig::Skyscraper => Self::Skyscraper(Default::default()),
-            HashConfig::Poseidon2 => Self::Poseidon2(Default::default()),
+            HashConfig::Sha256 => Self::Sha256(DuplexSpongeInit::init(session_id)),
+            HashConfig::Blake3 => Self::Blake3(DuplexSpongeInit::init(session_id)),
+            HashConfig::Keccak => Self::Keccak(DuplexSpongeInit::init(session_id)),
+            HashConfig::Skyscraper => Self::Skyscraper(DuplexSpongeInit::init(session_id)),
+            HashConfig::Poseidon2 => Self::Poseidon2(DuplexSpongeInit::init(session_id)),
         }
     }
 }
 
-impl Default for TranscriptSponge {
-    fn default() -> Self {
-        Self::from_config(HashConfig::default())
+impl DuplexSpongeInit for TranscriptSponge {
+    /// Builds the variant selected by the enclosing
+    /// [`provekit_common::transcript_sponge::with_hash_config`].
+    ///
+    /// # Panics
+    ///
+    /// Panics outside such a scope: start transcripts with
+    /// `FieldHash::prover_state` / `FieldHash::verifier_state`.
+    fn init(session_id: &[u8; 32]) -> Self {
+        let config = selected_hash_config()
+            .expect("the transcript sponge is built inside `with_hash_config`");
+        Self::from_config(config, session_id)
     }
 }
 
@@ -99,25 +113,59 @@ impl DuplexSpongeInterface for TranscriptSponge {
         }
         self
     }
+}
 
-    fn ratchet(&mut self) -> &mut Self {
-        match self {
-            Self::Sha256(s) => {
-                s.ratchet();
-            }
-            Self::Blake3(s) => {
-                s.ratchet();
-            }
-            Self::Keccak(s) => {
-                s.ratchet();
-            }
-            Self::Skyscraper(s) => {
-                s.ratchet();
-            }
-            Self::Poseidon2(s) => {
-                s.ratchet();
+#[cfg(test)]
+mod tests {
+    use {super::*, provekit_common::transcript_sponge::with_hash_config};
+
+    const CONFIGS: [HashConfig; 5] = [
+        HashConfig::Sha256,
+        HashConfig::Blake3,
+        HashConfig::Keccak,
+        HashConfig::Skyscraper,
+        HashConfig::Poseidon2,
+    ];
+
+    fn challenge(config: HashConfig, session: u8, input: &[u8]) -> [u8; 32] {
+        let mut sponge = with_hash_config(config, || TranscriptSponge::init(&[session; 32]));
+        sponge.absorb(input);
+        let mut out = [0u8; 32];
+        sponge.squeeze(&mut out);
+        out
+    }
+
+    #[test]
+    fn init_builds_the_selected_variant() {
+        for config in CONFIGS {
+            let sponge = with_hash_config(config, || TranscriptSponge::init(&[0; 32]));
+            let expected = format!("{config:?}");
+            assert_eq!(format!("{sponge:?}"), expected);
+        }
+    }
+
+    #[test]
+    fn challenges_depend_on_hash_session_and_input() {
+        for config in CONFIGS {
+            let base = challenge(config, 1, b"message");
+            assert_eq!(base, challenge(config, 1, b"message"));
+            assert_ne!(base, challenge(config, 2, b"message"));
+            assert_ne!(base, challenge(config, 1, b"other"));
+        }
+        let all: Vec<_> = CONFIGS
+            .iter()
+            .map(|config| challenge(*config, 1, b"message"))
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
             }
         }
-        self
+    }
+
+    #[test]
+    #[should_panic(expected = "inside `with_hash_config`")]
+    fn init_outside_a_selection_panics() {
+        let _ = TranscriptSponge::init(&[0; 32]);
     }
 }

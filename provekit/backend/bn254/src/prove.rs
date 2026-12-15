@@ -18,15 +18,16 @@ use {
 use {
     crate::{
         noir_to_native, spark::SparkQueryBatch, Bn254Field, CompressedLayers, FieldElement,
-        NoirElement, NoirProver, ProvekitProof, Prover, TranscriptSponge,
+        NoirElement, NoirProver, ProvekitProof, Prover,
     },
     ::tracing::{debug, info_span, instrument},
     acir::native_types::{Witness, WitnessMap},
     anyhow::{Context, Result},
-    provekit_common::{log_commit_input, CompressedR1CS, PublicInputs, PublicInputsHash},
+    provekit_common::{
+        log_commit_input, CompressedR1CS, FieldHash, PublicInputs, PublicInputsHash,
+    },
     provekit_prover::WhirR1CSProver,
     std::mem::size_of,
-    whir::transcript::ProverState,
 };
 
 /// `prove` and `prove_with_toml` are native-only (cfg-gated out on wasm32).
@@ -170,7 +171,7 @@ fn prove_noir_inner(
         .create_domain_separator()
         .instance(&instance);
 
-    let mut merlin = ProverState::new(&ds, TranscriptSponge::from_config(prover.hash_config));
+    let mut merlin = Bn254Field::prover_state(prover.hash_config, &ds);
 
     // Allocate space for real + virtual witnesses. Virtual witnesses are
     // computation-only (zero entries in A/B/C) but needed by builders.
@@ -217,9 +218,9 @@ fn prove_noir_inner(
     };
 
     log_commit_input("noir_w1", &w1, prover.whir_for_witness.domain_size());
-    let commitment_1 = prover
+    let mut commitment_1 = prover
         .whir_for_witness
-        .commit(&mut merlin, num_witnesses, num_constraints, w1, true)
+        .commit(&mut merlin, num_witnesses, num_constraints, w1, None)
         .context("While committing to w1")?;
 
     let commitments = if has_challenges {
@@ -257,7 +258,13 @@ fn prove_noir_inner(
         log_commit_input("noir_w2", &w2, prover.whir_for_witness.domain_size());
         let commitment_2 = prover
             .whir_for_witness
-            .commit(&mut merlin, num_witnesses, num_constraints, w2, false)
+            .commit(
+                &mut merlin,
+                num_witnesses,
+                num_constraints,
+                w2,
+                Some(&mut commitment_1),
+            )
             .context("While committing to w2")?;
 
         vec![commitment_1, commitment_2]
@@ -370,7 +377,7 @@ fn prove_mavros_inner(
     let mut ds = prover.whir_for_witness.create_domain_separator();
     ds.session_id = prover.mavros_digest;
     let ds = ds.instance(&instance);
-    let mut merlin = ProverState::new(&ds, TranscriptSponge::from_config(prover.hash_config));
+    let mut merlin = Bn254Field::prover_state(prover.hash_config, &ds);
 
     info!(
         ?prover.witness_layout,
@@ -384,14 +391,14 @@ fn prove_mavros_inner(
         &w1,
         prover.whir_for_witness.domain_size(),
     );
-    let commitment_1 = prover
+    let mut commitment_1 = prover
         .whir_for_witness
         .commit(
             &mut merlin,
             prover.witness_layout.size(),
             prover.constraints_layout.algebraic_size,
             w1,
-            true,
+            None,
         )
         .context("While committing to w1")?;
 
@@ -421,7 +428,7 @@ fn prove_mavros_inner(
                 prover.witness_layout.size(),
                 prover.constraints_layout.algebraic_size,
                 w2,
-                false,
+                Some(&mut commitment_1),
             )
             .context("While committing to w2")?;
 

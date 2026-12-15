@@ -3,10 +3,39 @@ use {
     ark_ff::{Field, One, Zero},
     rayon::prelude::*,
     whir::{
-        algebra::{embedding::Embedding, linear_form::LinearForm, multilinear_extend},
+        algebra::{
+            embedding::Embedding,
+            linear_form::{encode_tag, encode_vector, LinearForm},
+            multilinear_extend,
+        },
         buffer::{Buffer, BufferOps},
+        transcript::{codecs::U64, Encoding},
     },
 };
+
+/// Append a `usize` as a fixed-width transcript integer.
+fn encode_usize(out: &mut Vec<u8>, value: usize) {
+    out.extend_from_slice(&U64(value as u64).encode());
+}
+
+/// Evaluate the multilinear extension of `evals` at `point`, reading only the
+/// entries that its trailing zero-or-one coordinates select. A verifier asking
+/// for single coefficients of a partly folded form evaluates at such points.
+fn multilinear_extend_at<F: Field>(evals: &[F], point: &[F]) -> F {
+    let free = point
+        .iter()
+        .rposition(|p| !(p.is_zero() || p.is_one()))
+        .map_or(0, |last| last + 1);
+    if free == point.len() {
+        return multilinear_extend(evals, point);
+    }
+    let fixed = point[free..]
+        .iter()
+        .fold(0usize, |index, p| (index << 1) | usize::from(p.is_one()));
+    let stride = 1usize << (point.len() - free);
+    let selected: Vec<F> = evals.iter().skip(fixed).step_by(stride).copied().collect();
+    multilinear_extend(&selected, &point[..free])
+}
 
 /// A covector that stores only a power-of-two prefix, with the rest
 /// implicitly zero-padded to `domain_size`. Saves memory when the
@@ -65,6 +94,19 @@ impl<F: Field> PrefixCovector<F> {
     }
 }
 
+/// Layout: tag, domain size, prefix length, prefix elements.
+impl<F: Field> Encoding for PrefixCovector<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "provekit/prefix-covector");
+        encode_usize(&mut out, self.domain_size);
+        encode_vector(&mut out, &self.vector);
+        out
+    }
+}
+
 impl<F: Field> LinearForm<F> for PrefixCovector<F> {
     fn size(&self) -> usize {
         self.domain_size
@@ -74,8 +116,10 @@ impl<F: Field> LinearForm<F> for PrefixCovector<F> {
         let k = self.vector.len().trailing_zeros() as usize;
         let r = point.len() - k;
         let head_factor: F = point[..r].iter().map(|p| F::one() - p).product();
-        let prefix_mle = multilinear_extend(&self.vector, &point[r..]);
-        head_factor * prefix_mle
+        if head_factor.is_zero() {
+            return F::zero();
+        }
+        head_factor * multilinear_extend_at(&self.vector, &point[r..])
     }
 
     fn accumulate(&self, accumulator: &mut [F], scalar: F) {
@@ -110,6 +154,20 @@ impl<F: Field> OffsetCovector<F> {
             offset,
             domain_size,
         }
+    }
+}
+
+/// Layout: tag, domain size, offset, weight count, weights.
+impl<F: Field> Encoding for OffsetCovector<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "provekit/offset-covector");
+        encode_usize(&mut out, self.domain_size);
+        encode_usize(&mut out, self.offset);
+        encode_vector(&mut out, &self.weights);
+        out
     }
 }
 
@@ -266,6 +324,26 @@ impl<F: Field> SparseCovector<F> {
     }
 }
 
+/// Layout: tag, domain size, entry count, then each entry's position and
+/// weight in the order given at construction.
+impl<F: Field> Encoding for SparseCovector<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "provekit/sparse-covector");
+        encode_usize(&mut out, self.domain_size);
+        encode_usize(&mut out, self.entries.len());
+        for (position, weight) in &self.entries {
+            encode_usize(&mut out, *position);
+            weight
+                .serialize_compressed(&mut out)
+                .expect("writing to a Vec cannot fail");
+        }
+        out
+    }
+}
+
 impl<F: Field> LinearForm<F> for SparseCovector<F> {
     fn size(&self) -> usize {
         self.domain_size
@@ -382,6 +460,32 @@ mod tests {
             }
             PrefixCovector::new(weights, 2 * size).accumulate(&mut actual, scalar);
             assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn prefix_mle_at_points_with_bit_coordinates_matches_full_vector() {
+        let weights: Vec<_> = (1..=16).map(fe).collect();
+        let covector = PrefixCovector::new(weights.clone(), 64);
+        let full = full_vector(&weights, 0, 64);
+        let (zero, one) = (fe(0), fe(1));
+        for point in [
+            // No coordinate is a bit.
+            vec![fe(2), fe(9), fe(3), fe(5), fe(7), fe(11)],
+            // Trailing bits select every fourth entry.
+            vec![zero, zero, fe(3), fe(5), one, zero],
+            // A bit ahead of a free coordinate is not part of the selection.
+            vec![zero, zero, fe(3), one, fe(7), one],
+            // All bits: one entry inside the prefix, one outside it.
+            vec![zero, zero, one, zero, one, one],
+            vec![zero, one, one, zero, one, one],
+            // Free padding coordinates.
+            vec![fe(2), fe(9), zero, one, zero, zero],
+        ] {
+            assert_eq!(
+                covector.mle_evaluate(&point),
+                multilinear_extend(&full, &point)
+            );
         }
     }
 
@@ -543,6 +647,24 @@ mod tests {
         let mle_from_covector = covector.mle_evaluate(&point);
 
         assert_eq!(mle_from_full, mle_from_covector);
+    }
+
+    #[test]
+    fn encodings_bind_the_form_type_and_its_placement() {
+        let weights = vec![fe(1), fe(2)];
+        let prefix = PrefixCovector::new(weights.clone(), 8).encode();
+        let wider = PrefixCovector::new(weights.clone(), 16).encode();
+        let offset_zero = OffsetCovector::new(weights.clone(), 0, 8).encode();
+        let offset_two = OffsetCovector::new(weights.clone(), 2, 8).encode();
+        let sparse = SparseCovector::new(vec![(0, fe(1)), (1, fe(2))], 8).encode();
+        let sparse_moved = SparseCovector::new(vec![(0, fe(1)), (5, fe(2))], 8).encode();
+        let all = [prefix, wider, offset_zero, offset_two, sparse, sparse_moved];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(all[0], PrefixCovector::new(weights, 8).encode());
     }
 
     #[test]

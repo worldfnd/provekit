@@ -1,7 +1,7 @@
 #[cfg(test)]
 use provekit_backend_bn254::{Verifier, Verify};
 use {
-    super::{util::resolve_key_path, Command},
+    super::{mavros, util::resolve_key_path, Command},
     anyhow::{Context, Result},
     argh::FromArgs,
     provekit_backend_bn254::{Prove, Prover},
@@ -57,6 +57,10 @@ impl Command for Args {
             .input_path
             .clone()
             .unwrap_or_else(|| PathBuf::from("./Prover.toml"));
+
+        if let Some(field) = mavros::prover_key_field(&prover_path)? {
+            return mavros::prove(field, &prover_path, &input_path, &self.proof_path);
+        }
 
         let prover: Prover = read(&prover_path).context("while reading Provekit Prover")?;
         let (constraints, witnesses) = prover.size();

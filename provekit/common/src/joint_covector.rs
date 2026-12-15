@@ -1,4 +1,10 @@
-use {ark_ff::Field, whir::algebra::linear_form::LinearForm};
+use {
+    ark_ff::Field,
+    whir::{
+        algebra::linear_form::{encode_tag, LinearForm},
+        transcript::{codecs::U64, Encoding},
+    },
+};
 
 /// A linear form over two equal witness blocks, without a combined allocation.
 ///
@@ -72,6 +78,31 @@ impl<F: Field> JointLinearForm<F> {
         block_size
             .checked_mul(2)
             .expect("JointLinearForm: combined domain size overflows")
+    }
+}
+
+/// Layout: tag, combined domain size, then for the first and the second block
+/// a presence byte followed, when present, by the length-prefixed encoding of
+/// that block's form.
+impl<F: Field> Encoding for JointLinearForm<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "provekit/joint-linear-form");
+        out.extend_from_slice(&U64(self.domain_size as u64).encode());
+        for branch in [&self.left, &self.right] {
+            match branch {
+                None => out.push(0),
+                Some(form) => {
+                    let encoded = form.encode();
+                    out.push(1);
+                    out.extend_from_slice(&U64(encoded.len() as u64).encode());
+                    out.extend_from_slice(&encoded);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -268,6 +299,22 @@ mod tests {
     }
 
     #[test]
+    fn encoding_separates_the_block_a_form_sits_in() {
+        let both = JointLinearForm::new(prefix(&[2, 3], 4), prefix(&[2, 3], 4));
+        let left = JointLinearForm::left_only(prefix(&[2, 3], 4));
+        let right = JointLinearForm::right_only(prefix(&[2, 3], 4));
+        let encodings = [both.encode(), left.encode(), right.encode()];
+        assert_ne!(encodings[0], encodings[1]);
+        assert_ne!(encodings[0], encodings[2]);
+        assert_ne!(encodings[1], encodings[2]);
+        assert_eq!(encodings[0], example_pair().encode());
+    }
+
+    fn example_pair() -> JointLinearForm<Field64> {
+        JointLinearForm::new(prefix(&[2, 3], 4), prefix(&[2, 3], 4))
+    }
+
+    #[test]
     fn one_entry_blocks_need_only_the_selector_coordinate() {
         let form = JointLinearForm::new(prefix(&[2], 1), prefix(&[10], 1));
         assert_eq!(form.mle_evaluate(&[field(3)]), field(26));
@@ -275,6 +322,14 @@ mod tests {
 
     // This form checks sizes without allocating a witness or weight vector.
     struct SizeOnly(usize);
+
+    impl Encoding for SizeOnly {
+        type Encoded = Vec<u8>;
+
+        fn encode(&self) -> Vec<u8> {
+            unreachable!()
+        }
+    }
 
     impl LinearForm<Field64> for SizeOnly {
         fn size(&self) -> usize {

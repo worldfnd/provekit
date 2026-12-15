@@ -31,8 +31,8 @@ use {
             mixed_dot,
         },
         buffer::{Buffer, BufferOps},
-        protocols::{whir::Witness as WhirWitness, zook::CommittedWitness as ZookCommittedWitness},
         transcript::{Codec, DuplexSpongeInterface, ProverState, VerifierMessage},
+        CommittedWitness, FirstWitness, JointWitness,
     },
 };
 
@@ -44,11 +44,23 @@ pub struct BlindingState<P: ProofField> {
     /// blinding commitment domain — the vector actually committed.
     pub vector:     Buffer<Ext<P>>,
     /// WHIR witness for the ext blinding commitment.
-    pub witness:    WhirWitness<Ext<P>, Identity<Ext<P>>>,
+    pub witness:    CommittedWitness<Identity<Ext<P>>>,
 }
 
-pub struct WhirR1CSCommitment<P: ProofField> {
-    pub witness:    ZookCommittedWitness<P::Embedding>,
+/// Prover-side state of a witness commitment, by its role in the opening.
+pub enum WitnessOpening<'a, P: ProofField> {
+    /// The only witness, opened on its own.
+    Single(CommittedWitness<P::Embedding>),
+    /// The first of two witnesses, waiting for the second to be committed.
+    First(FirstWitness<'a, P::Embedding>),
+    /// Both witnesses, opened together. Held by the second commitment.
+    Joint(JointWitness<'a, P::Embedding>),
+    /// A first witness whose state moved into the second commitment.
+    Moved,
+}
+
+pub struct WhirR1CSCommitment<'a, P: ProofField> {
+    pub witness:    WitnessOpening<'a, P>,
     pub polynomial: Buffer<Base<P>>,
     pub blinding:   Option<BlindingState<P>>,
 }
@@ -73,20 +85,23 @@ pub struct SparkQueryData<P: ProofField> {
 }
 
 pub trait WhirR1CSProver<P: FieldHash> {
-    fn commit(
-        &self,
+    /// Commit to a witness stage. `first` is `None` for the first stage and
+    /// the first stage's commitment for the second; a two-stage scheme's
+    /// second commitment takes over the first's opening state.
+    fn commit<'a>(
+        &'a self,
         merlin: &mut ProverState<P::Sponge>,
         num_witnesses: usize,
         num_constraints: usize,
         witness: Vec<Base<P>>,
-        is_w1: bool,
-    ) -> Result<WhirR1CSCommitment<P>>;
+        first: Option<&mut WhirR1CSCommitment<'a, P>>,
+    ) -> Result<WhirR1CSCommitment<'a, P>>;
 
     fn prove_noir(
         &self,
         merlin: ProverState<P::Sponge>,
         r1cs: R1CS<Base<P>>,
-        commitments: Vec<WhirR1CSCommitment<P>>,
+        commitments: Vec<WhirR1CSCommitment<'_, P>>,
         full_witness: Vec<Base<P>>,
         public_inputs: &PublicInputs<Base<P>>,
     ) -> Result<WhirR1CSProof>;
@@ -97,7 +112,7 @@ pub trait WhirR1CSProver<P: FieldHash> {
         &self,
         merlin: ProverState<P::Sponge>,
         r1cs: R1CS<Base<P>>,
-        commitments: Vec<WhirR1CSCommitment<P>>,
+        commitments: Vec<WhirR1CSCommitment<'_, P>>,
         full_witness: Vec<Base<P>>,
         public_inputs: &PublicInputs<Base<P>>,
     ) -> Result<(WhirR1CSProof, SparkQueryData<P>)>;
@@ -108,14 +123,15 @@ where
     Standard: Distribution<Ext<P>> + Distribution<Base<P>>,
 {
     #[instrument(skip_all)]
-    fn commit(
-        &self,
+    fn commit<'a>(
+        &'a self,
         merlin: &mut ProverState<P::Sponge>,
         num_witnesses: usize,
         num_constraints: usize,
         witness: Vec<Base<P>>,
-        is_w1: bool,
-    ) -> Result<WhirR1CSCommitment<P>> {
+        first: Option<&mut WhirR1CSCommitment<'a, P>>,
+    ) -> Result<WhirR1CSCommitment<'a, P>> {
+        let is_w1 = first.is_none();
         let witness_size = if is_w1 {
             self.w1_size
         } else {
@@ -135,7 +151,7 @@ where
             "R1CS constraints exceed scheme capacity"
         );
 
-        let target_len = self.whir_witness.tuning().vector_size;
+        let target_len = self.whir_witness.params().size;
 
         let mut padded_witness = pad_to_power_of_two(witness);
         if padded_witness.len() < target_len {
@@ -143,14 +159,30 @@ where
         }
         ensure!(
             padded_witness.len() == target_len,
-            "witness length exceeds the zook commitment size; scheme dimensions and witness \
+            "witness length exceeds the WHIR commitment size; scheme dimensions and witness \
              config are inconsistent"
         );
 
-        // zook's `commit` consumes the buffer; the prove stage still needs
+        // WHIR's `commit` consumes the buffer; the prove stage still needs
         // the message for the covector evaluations, so pass a clone.
         let padded_witness = Buffer::from(padded_witness);
-        let witness_commitment = self.whir_witness.commit(merlin, padded_witness.clone());
+        let witness_commitment = match first {
+            None if self.num_challenges > 0 => WitnessOpening::First(
+                self.joint_opening()?
+                    .commit_first(merlin, padded_witness.clone()),
+            ),
+            None => {
+                WitnessOpening::Single(self.whir_witness.commit(merlin, padded_witness.clone()))
+            }
+            Some(first) => {
+                let WitnessOpening::First(first) =
+                    std::mem::replace(&mut first.witness, WitnessOpening::Moved)
+                else {
+                    anyhow::bail!("A second witness needs an unopened first witness commitment");
+                };
+                WitnessOpening::Joint(first.commit_second(merlin, padded_witness.clone()))
+            }
+        };
 
         // Commit the Spartan sumcheck blinding `g` separately, natively in the
         // extension field. Transcript order: this commitment is absorbed
@@ -161,7 +193,7 @@ where
             let mut g_vector: Vec<Ext<P>> = g.iter().flatten().copied().collect();
             g_vector.resize(blind_len, <Ext<P>>::zero());
             let g_vector = Buffer::from(g_vector);
-            let blinding_witness = self.whir_blinding.commit(merlin, &[&g_vector]);
+            let blinding_witness = self.whir_blinding.commit(merlin, g_vector.clone());
             Some(BlindingState {
                 polynomial: g,
                 vector:     g_vector,
@@ -183,7 +215,7 @@ where
         &self,
         merlin: ProverState<P::Sponge>,
         r1cs: R1CS<Base<P>>,
-        commitments: Vec<WhirR1CSCommitment<P>>,
+        commitments: Vec<WhirR1CSCommitment<'_, P>>,
         full_witness: Vec<Base<P>>,
         public_inputs: &PublicInputs<Base<P>>,
     ) -> Result<WhirR1CSProof> {
@@ -204,7 +236,7 @@ where
         &self,
         merlin: ProverState<P::Sponge>,
         r1cs: R1CS<Base<P>>,
-        commitments: Vec<WhirR1CSCommitment<P>>,
+        commitments: Vec<WhirR1CSCommitment<'_, P>>,
         full_witness: Vec<Base<P>>,
         public_inputs: &PublicInputs<Base<P>>,
     ) -> Result<(WhirR1CSProof, SparkQueryData<P>)> {
@@ -228,7 +260,7 @@ fn prove_noir_inner<P: FieldHash>(
     scheme: &WhirR1CSScheme<P>,
     mut merlin: ProverState<P::Sponge>,
     r1cs: R1CS<Base<P>>,
-    commitments: Vec<WhirR1CSCommitment<P>>,
+    commitments: Vec<WhirR1CSCommitment<'_, P>>,
     full_witness: Vec<Base<P>>,
     public_inputs: &PublicInputs<Base<P>>,
     produce_spark_query: bool,
@@ -282,11 +314,11 @@ where
 }
 
 /// Owned inputs to the post-sumcheck proving stage ([`prove_from_alphas_ctx`]).
-pub struct ProveFromAlphasCtx<P: ProofField> {
+pub struct ProveFromAlphasCtx<'a, P: ProofField> {
     pub alphas:           [Vec<Ext<P>>; 3],
     pub blinding_eval:    Ext<P>,
     pub blinding_weights: Vec<Ext<P>>,
-    pub commitments:      Vec<WhirR1CSCommitment<P>>,
+    pub commitments:      Vec<WhirR1CSCommitment<'a, P>>,
     /// When set, SPARK query data is produced with this Spartan sumcheck
     /// point as the shared row axis.
     pub spark_row:        Option<Vec<Ext<P>>>,
@@ -299,7 +331,7 @@ pub fn prove_from_alphas<P: FieldHash>(
     alphas: [Vec<Ext<P>>; 3],
     blinding_eval: Ext<P>,
     blinding_weights: Vec<Ext<P>>,
-    commitments: Vec<WhirR1CSCommitment<P>>,
+    commitments: Vec<WhirR1CSCommitment<'_, P>>,
     public_inputs: &PublicInputs<Base<P>>,
 ) -> Result<WhirR1CSProof>
 where
@@ -324,7 +356,7 @@ where
 pub fn prove_from_alphas_ctx<P: FieldHash>(
     scheme: &WhirR1CSScheme<P>,
     mut merlin: ProverState<P::Sponge>,
-    ctx: ProveFromAlphasCtx<P>,
+    ctx: ProveFromAlphasCtx<'_, P>,
     public_inputs: &PublicInputs<Base<P>>,
 ) -> Result<(WhirR1CSProof, Option<SparkQueryData<P>>)>
 where
@@ -397,7 +429,9 @@ where
             evals.insert(0, public_eval);
         }
 
-        let WhirR1CSCommitment { witness, .. } = commitment;
+        let WitnessOpening::Single(witness) = commitment.witness else {
+            anyhow::bail!("A single witness commitment must open on its own");
+        };
 
         let form_refs = linear_form_refs(&weights);
 
@@ -419,9 +453,12 @@ where
             }
         })
     } else {
-        let [c1, c2]: [WhirR1CSCommitment<P>; 2] = commitments
+        let [c1, c2]: [WhirR1CSCommitment<'_, P>; 2] = commitments
             .try_into()
             .map_err(|_| anyhow::anyhow!("Joint opening requires two commitments"))?;
+        let WitnessOpening::Joint(joint_witness) = c2.witness else {
+            anyhow::bail!("The second commitment must carry the joint witness");
+        };
         let matrix_evals = compute_joint_matrix_evals(&embedding, &alphas, scheme.w1_size, [
             &c1.polynomial,
             &c2.polynomial,
@@ -455,15 +492,7 @@ where
         for evaluation in &evaluations {
             merlin.prover_message(evaluation);
         }
-        let final_claim = scheme
-            .whir_witness
-            .prove_pair(
-                &mut merlin,
-                [c1.witness, c2.witness],
-                &form_refs,
-                &evaluations,
-            )
-            .map_err(|_| anyhow::anyhow!("Joint WHIR opening failed"))?;
+        let final_claim = joint_witness.prove(&mut merlin, &form_refs, &evaluations);
         spark_row.map(|row| {
             let col = final_claim.evaluation_point;
             SparkQueryData {
@@ -487,10 +516,9 @@ where
         let blinding_covector = OffsetCovector::new(blinding_weights, 0, blind_domain);
         let _ = scheme.whir_blinding.prove(
             &mut merlin,
-            &[&blinding_state.vector],
-            vec![&blinding_state.witness],
-            vec![Box::new(blinding_covector) as Box<dyn LinearForm<Ext<P>>>],
-            Buffer::from(vec![blinding_eval]),
+            blinding_state.witness,
+            &[&blinding_covector as &dyn LinearForm<Ext<P>>],
+            &[blinding_eval],
         );
     }
 
@@ -596,7 +624,7 @@ pub fn sum_over_hypercube<F: Field>(g_univariates: &[[F; 4]]) -> F {
 }
 
 fn generate_blinding_univariates<F: Field>(m_0: usize) -> Vec<[F; 4]> {
-    let mut rng = ark_std::rand::thread_rng();
+    let mut rng = rand08::thread_rng();
     (0..m_0)
         .map(|_| std::array::from_fn(|_| F::rand(&mut rng)))
         .collect()

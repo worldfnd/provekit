@@ -5,20 +5,20 @@ use {
         setup::{extract_commitments, PrecomputedCommitments},
         sumcheck::{run_parallel_sumchecks_verifier, run_sumcheck_verifier_spark},
         types::{MatrixDimensions, SparkProof, SparkSetup, SparkWhirConfigs},
-        utils::read_hint,
+        utils::{batch_forms, form_refs, read_hint, read_hints},
     },
     anyhow::{ensure, Context, Result},
     ark_ff::{AdditiveGroup, Field, Zero},
     provekit_backend_bn254::{
         spark::{SparkColQuery, SparkQueryBatch},
-        FieldElement, TranscriptSponge,
+        Bn254Field, FieldElement, TranscriptSponge,
     },
-    provekit_common::utils::{next_power_of_two, sumcheck::calculate_eq},
+    provekit_common::{
+        utils::{next_power_of_two, sumcheck::calculate_eq},
+        FieldHash,
+    },
     tracing::instrument,
-    whir::{
-        algebra::linear_form::MultilinearExtension,
-        transcript::{DomainSeparator, Proof, VerifierMessage, VerifierState},
-    },
+    whir::transcript::{DomainSeparator, Proof, VerifierMessage, VerifierState},
 };
 
 pub struct SparkVerifierScheme;
@@ -44,12 +44,12 @@ impl SparkVerifierScheme {
             #[cfg(debug_assertions)]
             pattern: proof.0.pattern,
         };
-        let mut arthur = VerifierState::new(
+        let mut arthur = Bn254Field::verifier_state(
+            setup.hash_config,
             &DomainSeparator::protocol(&setup.whir_configs)
                 .session(&setup.transcript.narg_string)
                 .instance(&batch.hash_bytes()?),
             &whir_proof,
-            TranscriptSponge::from_config(setup.hash_config),
         );
 
         let request: SparkColQuery = if batch.queries.len() == 1 {
@@ -124,7 +124,7 @@ impl SparkVerifierScheme {
             &setup.whir_configs,
             setup.matrix_dimensions.clone(),
             &mut arthur,
-            &precomputed_commitments,
+            precomputed_commitments,
             &extended_row,
             &extended_col,
             &claimed_value,
@@ -137,7 +137,7 @@ pub(crate) fn verify_spark_single_matrix(
     whir_configs: &SparkWhirConfigs,
     matrix_dimensions: MatrixDimensions,
     arthur: &mut VerifierState<'_, TranscriptSponge>,
-    precomputed_commitments: &PrecomputedCommitments,
+    precomputed_commitments: PrecomputedCommitments,
     row: &[FieldElement],
     col: &[FieldElement],
     claimed_value: &FieldElement,
@@ -153,9 +153,9 @@ pub(crate) fn verify_spark_single_matrix(
         *claimed_value,
     )
     .context("While verifying SPARK sumcheck")?;
-    let eval_weight = MultilinearExtension::new(randomness);
+    let folding_randomness = randomness;
 
-    let sumcheck_hints: [FieldElement; 3] = read_hint(arthur, "SPARK sumcheck final folds")?;
+    let sumcheck_hints: [FieldElement; 3] = read_hints(arthur, "SPARK sumcheck final folds")?;
 
     ensure!(
         last_sumcheck_value == sumcheck_hints[0] * sumcheck_hints[1] * sumcheck_hints[2],
@@ -182,48 +182,56 @@ pub(crate) fn verify_spark_single_matrix(
     let col_adr: FieldElement = read_hint(arthur, "col_adr")?;
     let col_timestamp: FieldElement = read_hint(arthur, "col_timestamp")?;
 
-    let gpa_eval_weight = MultilinearExtension::new(evaluation_randomness.to_vec());
-    let gpa_eval_lf: &dyn whir::algebra::linear_form::LinearForm<FieldElement> = &gpa_eval_weight;
-
     let row_field_at_fold: FieldElement = read_hint(arthur, "row_field_at_fold")?;
     let read_row_at_fold: FieldElement = read_hint(arthur, "read_row_at_fold")?;
     let col_field_at_fold: FieldElement = read_hint(arthur, "col_field_at_fold")?;
     let read_col_at_fold: FieldElement = read_hint(arthur, "read_col_at_fold")?;
     let vals_at_eval: FieldElement = read_hint(arthur, "vals_at_eval")?;
 
-    let fold_lf_for_vals_rs_ws = MultilinearExtension::new(eval_weight.point.clone());
-    let eval_lf_for_vals_rs_ws = MultilinearExtension::new(evaluation_randomness.to_vec());
-
+    // Layout: point-major, then poly. Polys: [vals, row_field, read_row,
+    // col_field, read_col].
+    let vals_rs_ws_forms = batch_forms(&whir_configs.num_terms_5batched, 5, &[
+        &folding_randomness,
+        evaluation_randomness,
+    ]);
+    let vals_rs_ws_forms = form_refs(&vals_rs_ws_forms);
     let vals_rs_ws_claim = whir_configs
         .num_terms_5batched
-        .verify(arthur, &[&precomputed_commitments.vals_rsws], &[
-            // fold_lf
-            sumcheck_hints[0],
-            row_field_at_fold,
-            read_row_at_fold,
-            col_field_at_fold,
-            read_col_at_fold,
-            // eval_lf
-            vals_at_eval,
-            row_adr,
-            row_timestamp,
-            col_adr,
-            col_timestamp,
-        ])
+        .verify(
+            arthur,
+            precomputed_commitments.vals_rsws,
+            &vals_rs_ws_forms,
+            &[
+                // folding point
+                sumcheck_hints[0],
+                row_field_at_fold,
+                read_row_at_fold,
+                col_field_at_fold,
+                read_col_at_fold,
+                // evaluation point
+                vals_at_eval,
+                row_adr,
+                row_timestamp,
+                col_adr,
+                col_timestamp,
+            ],
+        )
         .map_err(|e| anyhow::anyhow!("WHIR verify failed for vals_rs_ws: {e}"))?;
     vals_rs_ws_claim
-        .verify([
-            &fold_lf_for_vals_rs_ws as &dyn whir::algebra::linear_form::LinearForm<FieldElement>,
-            &eval_lf_for_vals_rs_ws as &dyn whir::algebra::linear_form::LinearForm<FieldElement>,
-        ])
+        .verify(&vals_rs_ws_forms)
         .map_err(|e| anyhow::anyhow!("FinalClaim check failed for vals_rs_ws: {e}"))?;
 
     let row_mem: FieldElement = read_hint(arthur, "row_mem")?;
     let col_mem: FieldElement = read_hint(arthur, "col_mem")?;
 
+    let e_values_forms = batch_forms(&whir_configs.num_terms_2batched, 2, &[
+        &folding_randomness,
+        evaluation_randomness,
+    ]);
+    let e_values_forms = form_refs(&e_values_forms);
     let e_values_combined_claim = whir_configs
         .num_terms_2batched
-        .verify(arthur, &[&e_values_commitment], &[
+        .verify(arthur, e_values_commitment, &e_values_forms, &[
             sumcheck_hints[1],
             sumcheck_hints[2],
             row_mem,
@@ -231,10 +239,7 @@ pub(crate) fn verify_spark_single_matrix(
         ])
         .map_err(|e| anyhow::anyhow!("WHIR verify failed for e_values (combined): {e}"))?;
     e_values_combined_claim
-        .verify([
-            &eval_weight as &dyn whir::algebra::linear_form::LinearForm<FieldElement>,
-            gpa_eval_lf,
-        ])
+        .verify(&e_values_forms)
         .map_err(|e| anyhow::anyhow!("FinalClaim check failed for e_values (combined): {e}"))?;
 
     let gamma_sq = gamma * gamma;
@@ -266,7 +271,7 @@ pub(crate) fn verify_spark_single_matrix(
         arthur,
         matrix_dimensions.num_rows,
         &whir_configs.row,
-        &precomputed_commitments.a_row_finalts,
+        precomputed_commitments.a_row_finalts,
         |eval_rand| calculate_eq(row, eval_rand),
         &tau,
         &gamma,
@@ -278,7 +283,7 @@ pub(crate) fn verify_spark_single_matrix(
         arthur,
         matrix_dimensions.num_cols,
         &whir_configs.col,
-        &precomputed_commitments.a_col_finalts,
+        precomputed_commitments.a_col_finalts,
         |eval_rand| calculate_eq(col, eval_rand),
         &tau,
         &gamma,

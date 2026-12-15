@@ -34,7 +34,6 @@ pub use {
         MavrosColumnMap, MavrosProver, MavrosSchemeData, NoirProofScheme, NoirProver,
         NoirSchemeData, Prover, Verifier,
     },
-    skyscraper::SkyscraperPoW,
     solver::solve_witness_vec,
     spark::{MatrixDimensions, SparkSetup, SparkWhirConfigs},
     transcript_sponge::TranscriptSponge,

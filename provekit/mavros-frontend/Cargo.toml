@@ -1,0 +1,38 @@
+[package]
+name = "provekit-mavros"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Workspace crates
+provekit-backend-bn254.workspace = true
+provekit-backend-goldilocks.workspace = true
+provekit-common.workspace = true
+provekit-prover.workspace = true
+provekit-verifier.workspace = true
+
+# Mavros and the Noir fork it compiles with
+mavros-artifacts.workspace = true
+mavros-noirc-abi.workspace = true
+mavros-vm.workspace = true
+noir-bigint.workspace = true
+
+# Cryptography and proof systems
+ark-ff.workspace = true
+ark-std.workspace = true
+whir.workspace = true
+
+# 3rd party
+anyhow.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

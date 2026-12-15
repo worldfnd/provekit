@@ -1,9 +1,15 @@
 //! Field abstraction for the generic proof-system spine.
 
 use {
+    crate::{transcript_sponge::with_hash_config, HashConfig},
     ark_ff::FftField,
     std::fmt::Debug,
-    whir::{algebra::embedding::Embedding, transcript::Codec},
+    whir::{
+        algebra::embedding::Embedding,
+        transcript::{
+            Codec, DomainSeparator, DuplexSpongeInit, Encoding, Proof, ProverState, VerifierState,
+        },
+    },
 };
 
 /// Algebra carrier for a proof field: `Embedding::Source` is the base
@@ -16,8 +22,11 @@ pub trait ProofField: Copy + Debug + Eq + Send + Sync {
     /// `Default` lets the spine construct the embedding instance for mixed
     /// base×ext products (`Identity`/`Basefield` both derive it). The extension
     /// (`Target`) must be FFT-friendly and transcript-codec-able — WHIR's
-    /// requirement for any challenge/commitment field.
-    type Embedding: Embedding<Target: FftField + Codec> + Default;
+    /// requirement for any challenge/commitment field. The base (`Source`) goes
+    /// through the transcript both ways: WHIR opens committed rows as
+    /// base-field hints, and the challenges a witness holds are drawn in
+    /// the field the witness is committed over.
+    type Embedding: Embedding<Source: Codec, Target: FftField + Codec> + Default;
 
     /// Per-field tag folded into the `.np` proof magic so one field's proof is
     /// rejected by another field's verifier. Must be unique per field; bn254
@@ -41,7 +50,7 @@ pub trait FieldHash: ProofField {
 
     /// Instance-binding hash of base-field public inputs to an extension
     /// transcript element.
-    fn hash_public_inputs(config: crate::HashConfig, inputs: &[Base<Self>]) -> Ext<Self>;
+    fn hash_public_inputs(config: HashConfig, inputs: &[Base<Self>]) -> Ext<Self>;
 
     /// Little-endian bytes of an extension element (32B for `Fr`, 24B for
     /// `Field64_3`).
@@ -50,10 +59,28 @@ pub trait FieldHash: ProofField {
     /// Fiat-Shamir transcript sponge for this field, selected at runtime by
     /// [`crate::HashConfig`]. Byte-oriented (`U = u8`) so the spine names it
     /// generically without depending on any concrete field's hash.
-    type Sponge: spongefish::DuplexSpongeInterface<U = u8> + Send;
+    ///
+    /// WHIR initializes the sponge from its type alone, so
+    /// [`DuplexSpongeInit::init`] reads the configuration to build from
+    /// [`crate::transcript_sponge::selected_hash_config`].
+    type Sponge: DuplexSpongeInit<U = u8> + Send;
 
-    /// Construct the transcript sponge matching `config`.
-    fn transcript_sponge(config: crate::HashConfig) -> Self::Sponge;
+    /// Start a prover transcript whose sponge matches `config`.
+    fn prover_state<I: Encoding>(
+        config: HashConfig,
+        ds: &DomainSeparator<'_, I>,
+    ) -> ProverState<Self::Sponge> {
+        with_hash_config(config, || ProverState::new(ds))
+    }
+
+    /// Start a verifier transcript whose sponge matches `config`.
+    fn verifier_state<'a, I: Encoding>(
+        config: HashConfig,
+        ds: &DomainSeparator<'_, I>,
+        proof: &'a Proof,
+    ) -> VerifierState<'a, Self::Sponge> {
+        with_hash_config(config, || VerifierState::new(ds, proof))
+    }
 
     // TODO: add a base-field (`Source`) byte bridge when one is needed.
 }

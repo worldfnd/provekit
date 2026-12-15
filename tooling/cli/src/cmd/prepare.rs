@@ -1,5 +1,9 @@
 use {
-    super::{util::resolve_key_path, Command},
+    super::{
+        mavros::{self, Field},
+        util::resolve_key_path,
+        Command,
+    },
     anyhow::{anyhow, bail, Context as _, Result},
     argh::FromArgs,
     nargo::{
@@ -55,6 +59,16 @@ pub struct Args {
     /// compiler backend to use: "noir" (default) or "mavros"
     #[argh(option, long = "compiler", default = "Compiler::Noir")]
     compiler: Compiler,
+
+    /// field the Mavros artifact was compiled for: "bn254" (default) or
+    /// "goldilocks" (mavros only)
+    #[argh(option, long = "field", default = "Field::Bn254")]
+    field: Field,
+
+    /// build keys for the field-generic Mavros prover; always on for
+    /// goldilocks (mavros only)
+    #[argh(switch, long = "generic")]
+    generic: bool,
 
     /// name of the package to compile (noir only; default: enclosing package)
     #[argh(option)]
@@ -117,8 +131,8 @@ pub struct Args {
     #[argh(switch, long = "spark")]
     spark: bool,
 
-    /// output path for the bundled SPARK prover context — matrix, witnesses
-    /// and setup (used with --spark)
+    /// output path for the bundled SPARK prover context — matrix and setup
+    /// (used with --spark)
     #[argh(
         option,
         long = "spctx",
@@ -239,6 +253,19 @@ impl Args {
         } else {
             self.program_path.clone()
         };
+        if self.generic || self.field != Field::Bn254 {
+            if self.spark {
+                bail!("--spark is not available on the field-generic Mavros path");
+            }
+            return mavros::prepare(
+                self.field,
+                &artifact_path,
+                hash_config,
+                witness_mode,
+                &resolve_key_path(self.pkp_path.as_deref(), "pkp")?,
+                &resolve_key_path(self.pkv_path.as_deref(), "pkv")?,
+            );
+        }
         let scheme = MavrosCompiler::compile(&artifact_path, hash_config, witness_mode)
             .context("while compiling with Mavros")?;
         let spark_setup = self.maybe_build_spark(&scheme, hash_config)?;
@@ -270,10 +297,9 @@ impl Args {
             NoirProofScheme::Mavros(s) => (&s.r1cs, &s.whir_for_witness),
         };
         let matrix = build_spark_matrix(r1cs, whir);
-        let (setup, witnesses) = provekit_spark::preprocess_spark(&matrix, hash_config);
+        let setup = provekit_spark::preprocess_spark(&matrix, hash_config);
         let context = provekit_spark::SparkProverContext {
             matrix,
-            witnesses,
             setup: setup.clone(),
         };
         write(&context, &self.spctx_path)

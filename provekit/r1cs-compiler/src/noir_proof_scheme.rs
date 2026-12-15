@@ -13,7 +13,7 @@ use {
 };
 
 fn convert_mavros_r1cs_to_provekit(
-    mavros_r1cs: &MavrosR1CS,
+    mavros_r1cs: &MavrosR1CS<provekit_backend_bn254::FieldElement>,
     column_map: &MavrosColumnMap,
 ) -> provekit_common::R1CS<provekit_backend_bn254::FieldElement> {
     let num_witnesses = mavros_r1cs.witness_layout.size();

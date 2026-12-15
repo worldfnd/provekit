@@ -7,6 +7,7 @@
 use {
     crate::{
         field::{Ext, FieldHash},
+        transcript_sponge::InstanceBytes,
         utils::serde_ark_vec,
         HashConfig,
     },
@@ -66,7 +67,7 @@ pub trait PublicInputsHash<F: Field> {
         P::Embedding: Embedding<Source = F>;
 
     /// [`Self::hash`] as little-endian bytes — the Fiat-Shamir instance tag.
-    fn hash_bytes<P>(&self, config: HashConfig) -> Vec<u8>
+    fn hash_bytes<P>(&self, config: HashConfig) -> InstanceBytes
     where
         P: FieldHash,
         P::Embedding: Embedding<Source = F>;
@@ -83,11 +84,11 @@ impl<F: Field> PublicInputsHash<F> for PublicInputs<F> {
     }
 
     #[inline]
-    fn hash_bytes<P>(&self, config: HashConfig) -> Vec<u8>
+    fn hash_bytes<P>(&self, config: HashConfig) -> InstanceBytes
     where
         P: FieldHash,
         P::Embedding: Embedding<Source = F>,
     {
-        P::ext_to_bytes_le(&self.hash::<P>(config))
+        InstanceBytes(P::ext_to_bytes_le(&self.hash::<P>(config)))
     }
 }

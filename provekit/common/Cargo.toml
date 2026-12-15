@@ -18,12 +18,12 @@ keccak.workspace = true
 ark-ff.workspace = true
 ark-serialize.workspace = true
 ark-std.workspace = true
-spongefish.workspace = true
 whir.workspace = true
 
 # 3rd party
 anyhow.workspace = true
 base64.workspace = true
+blake3.workspace = true
 bytes.workspace = true
 hex.workspace = true
 num-bigint.workspace = true

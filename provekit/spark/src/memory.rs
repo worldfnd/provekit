@@ -2,7 +2,7 @@ use {
     crate::{
         gpa::{calculate_adr, gpa_sumcheck_verifier2, run_gpa2},
         types::{Challenges, WhirWitness},
-        utils::read_hint,
+        utils::{batch_forms, form_refs, read_hint},
     },
     anyhow::{ensure, Result},
     ark_ff::AdditiveGroup,
@@ -11,10 +11,9 @@ use {
     rayon::prelude::*,
     tracing::instrument,
     whir::{
-        algebra::{linear_form::MultilinearExtension, multilinear_extend},
-        buffer::{Buffer, BufferOps},
-        protocols::whir::Commitment,
+        algebra::multilinear_extend,
         transcript::{ProverState, VerifierState},
+        Commitment,
     },
 };
 
@@ -28,7 +27,7 @@ pub struct AxisConfig<'a> {
 pub fn prove_axis_init_final_product(
     merlin: &mut ProverState<TranscriptSponge>,
     config: AxisConfig<'_>,
-    final_ts_witness: &WhirWitness,
+    final_ts_witness: WhirWitness,
     challenges: &Challenges,
 ) -> Result<()> {
     let gamma = &challenges.gamma;
@@ -66,15 +65,14 @@ pub fn prove_axis_init_final_product(
     let (_combination_randomness, evaluation_randomness) = gpa_randomness.split_at(1);
 
     let final_ts_eval = multilinear_extend(&config.final_timestamp, evaluation_randomness);
-    merlin.prover_hint_ark(&final_ts_eval);
+    merlin.prover_hint(&final_ts_eval);
 
-    produce_whir_proof(
-        merlin,
-        evaluation_randomness,
-        &[&Buffer::from(config.final_timestamp)],
-        config.whir_config,
-        final_ts_witness,
-    )?;
+    let forms = batch_forms(config.whir_config, 1, &[evaluation_randomness]);
+    let _ = config
+        .whir_config
+        .prove(merlin, final_ts_witness, &form_refs(&forms), &[
+            final_ts_eval,
+        ]);
 
     Ok(())
 }
@@ -84,7 +82,7 @@ pub fn verify_axis(
     arthur: &mut VerifierState<'_, TranscriptSponge>,
     num_axis_items: usize,
     whir_config: &WhirConfig,
-    finalts_commitment: &Commitment<FieldElement>,
+    finalts_commitment: Commitment<FieldElement>,
     init_mem_fn: impl Fn(&[FieldElement]) -> FieldElement,
     tau: &FieldElement,
     gamma: &FieldElement,
@@ -108,12 +106,13 @@ pub fn verify_axis(
 
     let final_cntr: FieldElement = read_hint(arthur, "final counter")?;
 
-    let eval_weight = MultilinearExtension::new(evaluation_randomness.to_vec());
+    let forms = batch_forms(whir_config, 1, &[evaluation_randomness]);
+    let forms = form_refs(&forms);
     let finalts_claim = whir_config
-        .verify(arthur, &[finalts_commitment], &[final_cntr])
+        .verify(arthur, finalts_commitment, &forms, &[final_cntr])
         .map_err(|e| anyhow::anyhow!("WHIR verify failed: {e}"))?;
     finalts_claim
-        .verify([&eval_weight as &dyn whir::algebra::linear_form::LinearForm<FieldElement>])
+        .verify(&forms)
         .map_err(|e| anyhow::anyhow!("FinalClaim check failed for final timestamps: {e}"))?;
 
     let final_opening = init_adr * gamma_sq + init_mem * gamma + final_cntr - tau;
@@ -129,35 +128,6 @@ pub fn verify_axis(
     ensure!(
         claimed_init * claimed_ws == claimed_final * claimed_rs,
         "memory-checking product mismatch: init * ws != final * rs"
-    );
-
-    Ok(())
-}
-
-#[instrument(skip_all)]
-pub fn produce_whir_proof(
-    merlin: &mut ProverState<TranscriptSponge>,
-    evaluation_point: &[FieldElement],
-    vectors: &[&Buffer<FieldElement>],
-    config: &WhirConfig,
-    witness: &WhirWitness,
-) -> Result<()> {
-    let lf = MultilinearExtension::new(evaluation_point.to_vec());
-
-    let evaluations: Vec<FieldElement> = vectors
-        .iter()
-        .map(|v| multilinear_extend(v.to_slice(), evaluation_point))
-        .collect();
-
-    _ = config.prove(
-        merlin,
-        vectors,
-        vec![witness],
-        vec![Box::new(lf)
-            as Box<
-                dyn whir::algebra::linear_form::LinearForm<FieldElement>,
-            >],
-        Buffer::from(evaluations),
     );
 
     Ok(())

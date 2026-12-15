@@ -3,7 +3,7 @@ use {
     anyhow::{Context, Result},
     provekit_common::{utils::serde_ark, HashConfig, WhirR1CSProof},
     provekit_prover::{SparkColQueryData, SparkQueryData},
-    serde::{Deserialize, Serialize},
+    serde::{Deserialize, Deserializer, Serialize},
     sha3::{Digest, Sha3_256},
 };
 
@@ -73,12 +73,26 @@ pub struct MatrixDimensions {
     pub nonzero_terms: usize,
 }
 
+/// Deserialize a WHIR config with the bn254 engines registered. WHIR rebuilds
+/// a config from its serialized parameters, which looks up the field's NTT and
+/// the hash engine in the global registries.
+fn deserialize_whir_config<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WhirConfig, D::Error> {
+    crate::register();
+    WhirConfig::deserialize(deserializer)
+}
+
 /// WHIR configurations used by SPARK for each committed polynomial axis.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SparkWhirConfigs {
+    #[serde(deserialize_with = "deserialize_whir_config")]
     pub row:                WhirConfig,
+    #[serde(deserialize_with = "deserialize_whir_config")]
     pub col:                WhirConfig,
+    #[serde(deserialize_with = "deserialize_whir_config")]
     pub num_terms_2batched: WhirConfig,
+    #[serde(deserialize_with = "deserialize_whir_config")]
     pub num_terms_5batched: WhirConfig,
 }
 

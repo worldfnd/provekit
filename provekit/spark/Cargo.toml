@@ -12,7 +12,6 @@ repository.workspace = true
 provekit-backend-bn254.workspace = true
 provekit-common.workspace = true
 ark-ff.workspace = true
-ark-serialize.workspace = true
 ark-std.workspace = true
 anyhow.workspace = true
 serde.workspace = true

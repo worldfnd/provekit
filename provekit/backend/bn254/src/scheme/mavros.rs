@@ -5,7 +5,6 @@ pub use mavros_vm::{ConstraintsLayout, WitnessLayout};
 use {
     crate::{Bn254Field, FieldElement},
     anyhow::{ensure, Result},
-    ark_ff::Zero as _,
     noirc_abi::Abi,
     provekit_common::{HashConfig, WhirR1CSScheme, R1CS},
     serde::{Deserialize, Serialize},
@@ -79,7 +78,9 @@ impl From<MavrosColumnMap> for CompactColumnMap {
 }
 
 impl MavrosColumnMap {
-    fn build(len: usize, public_columns: Vec<usize>) -> Result<Self> {
+    /// The map for `len` witness columns that brings `public_columns`, in the
+    /// order given, to columns `1..=n`.
+    pub fn build(len: usize, public_columns: Vec<usize>) -> Result<Self> {
         ensure!(len > 0, "a Mavros witness has at least the constant column");
         let mut map = vec![u32::MAX; len];
         map[0] = 0;
@@ -142,7 +143,7 @@ impl MavrosColumnMap {
                 param.typ.field_count()
             );
             ensure!(
-                visibility_of(param.visibility) == entry.visibility,
+                visibility_of(param.visibility)? == entry.visibility,
                 "Mavros manifest and the ABI disagree on the visibility of `{}`",
                 entry.name
             );
@@ -162,7 +163,7 @@ impl MavrosColumnMap {
                 abi_return.abi_type.field_count()
             );
             ensure!(
-                visibility_of(abi_return.visibility) == ret.visibility,
+                visibility_of(abi_return.visibility)? == ret.visibility,
                 "Mavros manifest and the ABI disagree on the visibility of the return"
             );
             if ret.visibility == ParamVisibility::Public && ret.len > 0 {
@@ -177,11 +178,11 @@ impl MavrosColumnMap {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn visibility_of(visibility: AbiVisibility) -> ParamVisibility {
+fn visibility_of(visibility: AbiVisibility) -> Result<ParamVisibility> {
     match visibility {
-        AbiVisibility::Public => ParamVisibility::Public,
-        AbiVisibility::Private => ParamVisibility::Private,
-        AbiVisibility::DataBus => ParamVisibility::DataBus,
+        AbiVisibility::Public => Ok(ParamVisibility::Public),
+        AbiVisibility::Private => Ok(ParamVisibility::Private),
+        AbiVisibility::DataBus => anyhow::bail!("Mavros has no data bus"),
     }
 }
 
@@ -194,11 +195,11 @@ impl MavrosColumnMap {
         self.map[column] as usize
     }
 
-    pub fn permute(&self, values: Vec<FieldElement>) -> Vec<FieldElement> {
+    pub fn permute<F: ark_ff::Zero + Clone>(&self, values: Vec<F>) -> Vec<F> {
         if self.is_identity() {
             return values;
         }
-        let mut out = vec![FieldElement::zero(); values.len()];
+        let mut out = vec![F::zero(); values.len()];
         for (old, value) in values.into_iter().enumerate() {
             out[self.constraint_column(old)] = value;
         }
