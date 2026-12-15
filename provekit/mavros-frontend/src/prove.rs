@@ -203,6 +203,10 @@ where
 ///
 /// The VM differentiates over the base field, and the products are base-linear
 /// in `coeffs`, so each coordinate of `coeffs` is one VM run.
+///
+/// The runs go one after another. A run makes millions of small allocations,
+/// and runs on separate threads spend far longer contending in the allocator
+/// than a run takes on its own.
 #[instrument(skip_all)]
 fn run_ad_over_extension<P: MavrosProofField>(
     binary: &[u64],
@@ -211,10 +215,9 @@ fn run_ad_over_extension<P: MavrosProofField>(
     constraints_layout: ConstraintsLayout,
 ) -> Result<[Vec<Ext<P>>; 3]> {
     let runs = (0..P::EXT_DEGREE)
-        .into_par_iter()
         .map(|index| {
             let coordinates: Vec<P::Vm> = coeffs
-                .iter()
+                .par_iter()
                 .map(|coeff| P::ext_coordinate(coeff, index))
                 .collect();
             let (a, b, c, _) = run_ad(
