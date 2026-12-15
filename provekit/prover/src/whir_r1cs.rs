@@ -133,6 +133,17 @@ impl WhirR1CSProver for WhirR1CSScheme {
         public_inputs: &PublicInputs,
     ) -> Result<WhirR1CSProof> {
         ensure!(!commitments.is_empty(), "Need at least one commitment");
+        ensure!(
+            commitments.len() <= 2,
+            "Expected 1 or 2 commitments, got {}",
+            commitments.len()
+        );
+        ensure!(
+            public_inputs.len() < self.w1_size,
+            "Constant and public inputs exceed w1_size: {} public inputs, w1_size = {}",
+            public_inputs.len(),
+            self.w1_size
+        );
 
         let is_single = commitments.len() == 1;
 
@@ -153,8 +164,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
         drop(full_witness);
 
         let alphas = calculate_external_row_of_r1cs_matrices(&alpha, &r1cs);
-        let x = (!public_inputs.is_empty() || !self.challenge_offsets.is_empty())
-            .then(|| merlin.verifier_message::<FieldElement>());
+        let x: FieldElement = merlin.verifier_message();
 
         let blinding_offset = blinding.offset;
         let blinding_weights = expand_powers::<4>(&alpha);
@@ -171,17 +181,15 @@ impl WhirR1CSProver for WhirR1CSScheme {
             // rather than transcript-bound prover messages.
             merlin.prover_hints(&evals);
 
+            let public_weight = make_public_weight(x, public_inputs.len(), self.m);
+            let public_eval = compute_public_weight_evaluation(
+                &mut weights,
+                &commitment.polynomial,
+                public_weight,
+            );
+
             let mut evaluations = Vec::with_capacity(5);
-            if !public_inputs.is_empty() {
-                let x = x.expect("x sampled when public_inputs is non-empty");
-                let public_weight = make_public_weight(x, public_inputs.len(), self.m);
-                let public_eval = compute_public_weight_evaluation(
-                    &mut weights,
-                    &commitment.polynomial,
-                    public_weight,
-                );
-                evaluations.push(public_eval);
-            }
+            evaluations.push(public_eval);
             evaluations.extend_from_slice(&evals);
             evaluations.push(blinding_eval);
 
@@ -222,23 +230,10 @@ impl WhirR1CSProver for WhirR1CSScheme {
             merlin.prover_hints(&evals_1);
             merlin.prover_hints(&evals_2);
 
-            let public_1 = if !public_inputs.is_empty() {
-                let x = x.expect("x sampled when public_inputs is non-empty");
-                Some(compute_public_eval(x, public_inputs.len(), &c1.polynomial))
-            } else {
-                None
-            };
+            let public_1 = compute_public_eval(x, public_inputs.len(), &c1.polynomial);
 
-            let challenge_eval = if !self.challenge_offsets.is_empty() {
-                let x = x.expect("x sampled when challenge_offsets is non-empty");
-                Some(compute_challenge_eval(
-                    x,
-                    &self.challenge_offsets,
-                    &c2.polynomial,
-                ))
-            } else {
-                None
-            };
+            let challenge_eval = (!self.challenge_offsets.is_empty())
+                .then(|| compute_challenge_eval(x, &self.challenge_offsets, &c2.polynomial));
 
             let WhirR1CSCommitment {
                 witness: w1,
@@ -247,12 +242,9 @@ impl WhirR1CSProver for WhirR1CSScheme {
             } = c1;
             {
                 let mut weights = build_prefix_covectors(self.m, alphas_1);
-                let mut evaluations: Vec<FieldElement> = Vec::new();
-                if let Some(pe) = public_1 {
-                    let x = x.expect("x sampled when public_inputs is non-empty");
-                    weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
-                    evaluations.push(pe);
-                }
+                weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
+                let mut evaluations = Vec::with_capacity(5);
+                evaluations.push(public_1);
                 evaluations.extend_from_slice(&evals_1);
                 evaluations.push(blinding_eval);
 
@@ -276,10 +268,8 @@ impl WhirR1CSProver for WhirR1CSScheme {
                 let weights = build_prefix_covectors(self.m, alphas_2);
                 let mut evaluations: Vec<FieldElement> = evals_2;
 
-                let challenge_weight = challenge_eval.map(|_| {
-                    let x = x.expect("x sampled when challenge_offsets is non-empty");
-                    make_challenge_weight(x, &self.challenge_offsets, self.m)
-                });
+                let challenge_weight = challenge_eval
+                    .map(|_| make_challenge_weight(x, &self.challenge_offsets, self.m));
                 let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
                     .iter()
                     .map(|w| w as &dyn LinearForm<FieldElement>)
