@@ -179,7 +179,6 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
 
             self.whir_witness
                 .verify(&mut arthur, commitment_1, &weight_refs_1, &evaluations_1)
-                .and_then(|claim| claim.verify(&weight_refs_1))
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed for c1"))?;
 
             let mut weight_refs_2: Vec<&dyn LinearForm<FieldElement>> = weights_2
@@ -191,7 +190,6 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             }
             self.whir_witness
                 .verify(&mut arthur, commitment_2, &weight_refs_2, &evaluations_2)
-                .and_then(|claim| claim.verify(&weight_refs_2))
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed for c2"))?;
 
             (
@@ -232,7 +230,6 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
 
             self.whir_witness
                 .verify(&mut arthur, commitment_1, &weight_refs, &evaluations)
-                .and_then(|claim| claim.verify(&weight_refs))
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed"))?;
 
             (evals[0], evals[1], evals[2])

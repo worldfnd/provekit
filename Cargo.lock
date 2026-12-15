@@ -5862,7 +5862,7 @@ dependencies = [
 [[package]]
 name = "whir"
 version = "0.1.0"
-source = "git+https://github.com/worldfnd/whir.git?rev=2d132fc0f84ebf3518ab58e8d1d7a23ff7e1270c#2d132fc0f84ebf3518ab58e8d1d7a23ff7e1270c"
+source = "git+https://github.com/worldfnd/whir.git?rev=b18ab367ab6d7e0e2c39e6df3c19a5eea6bc6579#b18ab367ab6d7e0e2c39e6df3c19a5eea6bc6579"
 dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
@@ -5880,7 +5880,6 @@ dependencies = [
  "ordered-float",
  "rayon",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "sha3",
  "spongefish",
