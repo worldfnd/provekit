@@ -3,7 +3,7 @@ use crate::r1cs::R1CSSolver;
 use {
     crate::whir_r1cs::WhirR1CSProver,
     acir::native_types::{Witness, WitnessMap},
-    anyhow::{Context, Result},
+    anyhow::{ensure, Context, Result},
     provekit_common::{
         utils::noir_to_native, FieldElement, NoirElement, NoirProof, Prover, PublicInputs,
         TranscriptSponge,
@@ -155,6 +155,14 @@ impl ProveR1CS for Prover {
         drop(self.witness_generator);
 
         let r1cs = self.r1cs;
+        if checked {
+            ensure!(
+                public_inputs.len() == r1cs.num_public_inputs,
+                "Public input count mismatch: expected {}, got {}",
+                r1cs.num_public_inputs,
+                public_inputs.len()
+            );
+        }
         let num_witnesses = r1cs.num_witnesses();
         let num_constraints = r1cs.num_constraints();
 
