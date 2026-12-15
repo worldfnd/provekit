@@ -53,6 +53,12 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             r1cs.num_public_inputs,
             public_inputs.len()
         );
+        ensure!(
+            r1cs.num_public_inputs < self.w1_size,
+            "Constant and public inputs exceed w1_size: {} public inputs, w1_size = {}",
+            r1cs.num_public_inputs,
+            self.w1_size
+        );
 
         let instance = public_inputs.hash_bytes();
         let ds = self.create_domain_separator().instance(&instance);
@@ -91,8 +97,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
         let data_from_sumcheck_verifier = sumcheck_result.context("while verifying sumcheck")?;
         let (at, bt, ct) = transposed;
 
-        let x = (!public_inputs.is_empty() || !self.challenge_offsets.is_empty())
-            .then(|| arthur.verifier_message::<FieldElement>());
+        let x: FieldElement = arthur.verifier_message();
 
         let alphas = multiply_transposed_by_eq_alpha(
             &at,
@@ -148,22 +153,15 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             let mut weights_1 = build_prefix_covectors(self.m, alphas_1);
             let weights_2 = build_prefix_covectors(self.m, alphas_2);
 
-            let mut evaluations_1 = if !public_inputs.is_empty() {
-                let x = x.expect("x sampled when public_inputs is non-empty");
-                let public_1 = expected_public_input_eval(x, public_inputs);
-                weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
-                vec![public_1, evals_1[0], evals_1[1], evals_1[2]]
-            } else {
-                evals_1.to_vec()
-            };
-            evaluations_1.push(blinding_eval);
+            let public_1 = expected_public_input_eval(x, public_inputs);
+            weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
+            let evaluations_1 = vec![public_1, evals_1[0], evals_1[1], evals_1[2], blinding_eval];
             let mut evaluations_2 = evals_2.to_vec();
 
             // Challenge binding: compute the expected inner product of the
             // Fiat-Shamir challenges directly and pass it to WHIR, which binds
             // the form and evaluation before sampling its RLC challenge.
             let challenge_weight = if !self.challenge_offsets.is_empty() {
-                let x = x.expect("x sampled when challenge_offsets is non-empty");
                 let challenge_eval = expected_challenge_eval(x, &logup_challenges);
                 evaluations_2.push(challenge_eval);
                 Some(make_challenge_weight(x, &self.challenge_offsets, self.m))
@@ -212,15 +210,9 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
 
             let mut weights = build_prefix_covectors(self.m, alphas);
 
-            let mut evaluations = if !public_inputs.is_empty() {
-                let x = x.expect("x sampled when public_inputs is non-empty");
-                let public_eval = expected_public_input_eval(x, public_inputs);
-                weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
-                vec![public_eval, evals[0], evals[1], evals[2]]
-            } else {
-                evals.to_vec()
-            };
-            evaluations.push(blinding_eval);
+            let public_eval = expected_public_input_eval(x, public_inputs);
+            weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
+            let evaluations = vec![public_eval, evals[0], evals[1], evals[2], blinding_eval];
 
             let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
                 .iter()
