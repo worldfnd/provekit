@@ -3,7 +3,7 @@ use {
     ark_ff::Field,
     serde::{Deserialize, Serialize},
     sha3::{Digest, Sha3_256},
-    std::collections::HashMap,
+    std::{collections::HashMap, io::BufWriter},
 };
 
 fn has_duplicate_witnesses<F>(terms: &[(F, usize)]) -> bool {
@@ -137,8 +137,12 @@ impl<F: Field> R1CS<F> {
     /// well-formed `R1CS` (all fields implement `Serialize`).
     #[must_use]
     pub fn hash(&self) -> crate::R1csHash {
-        let bytes = postcard::to_stdvec(self).expect("R1CS serialization should not fail");
-        crate::R1csHash::new(Sha3_256::digest(&bytes).into())
+        let writer = BufWriter::with_capacity(1 << 16, Sha3_256::new());
+        let hasher = postcard::to_io(self, writer)
+            .expect("R1CS serialization should not fail")
+            .into_inner()
+            .expect("a hasher accepts every write");
+        crate::R1csHash::new(hasher.finalize().into())
     }
 
     // Increase the size of the R1CS matrices to the specified dimensions.

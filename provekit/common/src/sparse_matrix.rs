@@ -2,10 +2,7 @@ use {
     crate::{InternedFieldElement, Interner},
     anyhow::{bail, Result},
     ark_ff::Field,
-    rayon::{
-        iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
-        slice::ParallelSliceMut,
-    },
+    rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
     serde::{
         de::{SeqAccess, Visitor},
         ser::SerializeStruct,
@@ -208,13 +205,14 @@ impl<'de> Deserialize<'de> for SparseMatrix {
 
                 let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
 
-                Ok(SparseMatrix {
+                SparseMatrix {
                     num_rows,
                     num_cols,
                     new_row_indices,
                     col_indices,
                     values,
-                })
+                }
+                .checked()
             }
 
             fn visit_map<V>(self, mut map: V) -> Result<SparseMatrix, V::Error>
@@ -274,13 +272,14 @@ impl<'de> Deserialize<'de> for SparseMatrix {
 
                 let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
 
-                Ok(SparseMatrix {
+                SparseMatrix {
                     num_rows,
                     num_cols,
                     new_row_indices,
                     col_indices,
                     values,
-                })
+                }
+                .checked()
             }
         }
 
@@ -311,6 +310,16 @@ impl SparseMatrix {
             col_indices:     Vec::new(),
             values:          Vec::new(),
         }
+    }
+
+    /// Fails unless every row has a start and every entry is inside the matrix,
+    /// which the methods below index by.
+    fn checked<E: serde::de::Error>(self) -> Result<Self, E> {
+        let in_range = |&col: &u32| (col as usize) < self.num_cols;
+        if self.new_row_indices.len() != self.num_rows || !self.col_indices.iter().all(in_range) {
+            return Err(E::custom("sparse matrix entry out of range"));
+        }
+        Ok(self)
     }
 
     /// Borrow the internal `new_row_indices` array. Used by mmap-format
@@ -453,35 +462,36 @@ impl SparseMatrix {
     pub fn transpose(&self) -> SparseMatrix {
         let nnz = self.values.len();
 
-        let mut entries: Vec<(u32, u32, InternedFieldElement)> = Vec::with_capacity(nnz);
-        for row in 0..self.num_rows {
-            let range = self.row_range(row);
-            for i in range {
-                entries.push((self.col_indices[i], row as u32, self.values[i]));
-            }
+        // Count the entries of each new row, then turn the counts into row starts.
+        let mut new_row_indices = vec![0u32; self.num_cols];
+        for &col in &self.col_indices {
+            new_row_indices[col as usize] += 1;
+        }
+        let mut start = 0;
+        for row_start in &mut new_row_indices {
+            start += std::mem::replace(row_start, start);
         }
 
-        entries.par_sort_unstable_by_key(|&(new_row, new_col, _)| (new_row, new_col));
+        // The old rows are read in order, so each new row fills in column order.
+        let mut next = new_row_indices.clone();
+        let mut col_indices = vec![0u32; nnz];
+        let mut values = self.values.clone();
+        for row in 0..self.num_rows {
+            for i in self.row_range(row) {
+                let slot = &mut next[self.col_indices[i] as usize];
+                col_indices[*slot as usize] = row as u32;
+                values[*slot as usize] = self.values[i];
+                *slot += 1;
+            }
+        }
         debug_assert!(
-            entries
-                .windows(2)
-                .all(|w| (w[0].0, w[0].1) != (w[1].0, w[1].1)),
+            new_row_indices.iter().zip(&next).all(|(&start, &end)| {
+                col_indices[start as usize..end as usize]
+                    .windows(2)
+                    .all(|w| w[0] < w[1])
+            }),
             "Duplicate (row, col) entries in sparse matrix transpose"
         );
-
-        let mut new_row_indices = Vec::with_capacity(self.num_cols);
-        let mut col_indices = Vec::with_capacity(nnz);
-        let mut values = Vec::with_capacity(nnz);
-
-        let mut entry_idx = 0;
-        for row in 0..self.num_cols {
-            new_row_indices.push(entry_idx as u32);
-            while entry_idx < entries.len() && entries[entry_idx].0 == row as u32 {
-                col_indices.push(entries[entry_idx].1);
-                values.push(entries[entry_idx].2);
-                entry_idx += 1;
-            }
-        }
 
         SparseMatrix {
             num_rows: self.num_cols,
@@ -770,6 +780,21 @@ impl<F: Field> Mul<HydratedSparseMatrix<'_, F>> for &[F] {
 #[cfg(test)]
 mod tests {
     use {super::*, whir::algebra::fields::Field64 as FieldElement};
+
+    #[test]
+    fn test_out_of_range_entries_do_not_load() {
+        let matrix = |num_rows, num_cols| {
+            let value = Interner::<FieldElement>::new().intern(FieldElement::from(1u64));
+            SparseMatrix::from_raw_parts(num_rows, num_cols, vec![0, 1], vec![4, 5], vec![value; 2])
+        };
+        let load = |matrix: SparseMatrix| {
+            postcard::from_bytes::<SparseMatrix>(&postcard::to_stdvec(&matrix).unwrap())
+        };
+
+        assert_eq!(load(matrix(2, 6)).unwrap(), matrix(2, 6));
+        assert!(load(matrix(2, 5)).is_err(), "column 5 of 5");
+        assert!(load(matrix(3, 6)).is_err(), "row 2 has no start");
+    }
 
     #[test]
     fn test_delta_encoding_roundtrip() {

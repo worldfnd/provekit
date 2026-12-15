@@ -64,7 +64,8 @@ where
         session: Option<&[u8; 32]>,
     ) -> Result<()> {
         self.validate_joint_opening()?;
-        let actual_r1cs_hash = r1cs.hash();
+        let (actual_r1cs_hash, (at, bt, ct)) =
+            rayon::join(|| r1cs.hash(), || transpose_r1cs_matrices(r1cs));
         anyhow::ensure!(
             self.r1cs_hash == actual_r1cs_hash,
             "R1CS hash mismatch: scheme expects {:?}, got {:?}",
@@ -129,12 +130,8 @@ where
         } else {
             (None, None)
         };
-        let (transposed, sumcheck_result) = rayon::join(
-            || transpose_r1cs_matrices(r1cs),
-            || run_sumcheck_verifier::<Ext<P>, _>(&mut arthur, self.m_0),
-        );
-        let data_from_sumcheck_verifier = sumcheck_result.context("while verifying sumcheck")?;
-        let (at, bt, ct) = transposed;
+        let data_from_sumcheck_verifier = run_sumcheck_verifier::<Ext<P>, _>(&mut arthur, self.m_0)
+            .context("while verifying sumcheck")?;
 
         let public_inputs_hash_buf: Ext<P> = arthur
             .prover_message()

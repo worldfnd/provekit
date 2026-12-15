@@ -259,7 +259,7 @@ pub fn calculate_eq<F: Field>(r: &[F], alpha: &[F]) -> F {
 /// Transpose all three R1CS matrices in parallel.
 ///
 /// This depends only on the R1CS structure (from the verifier key), not on any
-/// proof-specific data, so it can run concurrently with sumcheck verification.
+/// proof-specific data, so it can run concurrently with the checks of a proof.
 #[instrument(skip_all)]
 pub fn transpose_r1cs_matrices<F: Field>(
     r1cs: &R1CS<F>,
