@@ -1,5 +1,5 @@
 use {
-    crate::witness::{scheduling::DependencyInfo, WitnessBuilder},
+    crate::witness::{scheduling::DependencyInfo, WitnessBuilder, WitnessStage},
     std::{
         collections::{HashMap, HashSet, VecDeque},
         fmt,
@@ -16,6 +16,8 @@ pub enum SplitError {
         acir_idx:    u32,
         builder_idx: usize,
     },
+    /// A w2 random builder exists, but no challenges create a w2 commitment.
+    RandomW2WithoutChallenges { builder_idx: usize },
 }
 
 impl fmt::Display for SplitError {
@@ -31,6 +33,12 @@ impl fmt::Display for SplitError {
                 write!(
                     f,
                     "public input ACIR index {acir_idx} (builder {builder_idx}) not in w1"
+                )
+            }
+            Self::RandomW2WithoutChallenges { builder_idx } => {
+                write!(
+                    f,
+                    "w2 random builder {builder_idx} without challenges to create w2"
                 )
             }
         }
@@ -76,7 +84,19 @@ impl<'a> WitnessSplitter<'a> {
             })
             .collect();
 
+        let random_w2_builders: Vec<usize> = self
+            .witness_builders
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, builder)| {
+                matches!(builder, WitnessBuilder::Random(_, WitnessStage::W2)).then_some(idx)
+            })
+            .collect();
+
         if challenge_builders.is_empty() {
+            if let Some(&builder_idx) = random_w2_builders.first() {
+                return Err(SplitError::RandomW2WithoutChallenges { builder_idx });
+            }
             let w1_indices = self.rearrange_w1(
                 (0..builder_count).collect(),
                 &acir_public_inputs_indices_set,
@@ -88,6 +108,7 @@ impl<'a> WitnessSplitter<'a> {
         // (all builders that transitively depend on challenge outputs)
         // Also collect lookup builders (direct challenge consumers)
         let mut mandatory_w2 = challenge_builders.clone();
+        mandatory_w2.extend(random_w2_builders);
         let mut lookup_builders = HashSet::new();
         let mut forward_visited = vec![false; builder_count];
         let mut forward_stack = VecDeque::new();
