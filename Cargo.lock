@@ -3316,6 +3316,7 @@ name = "provekit-bench"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "ark-ff 0.6.0",
  "divan",
  "provekit-common",
  "provekit-prover",
@@ -3330,6 +3331,7 @@ dependencies = [
  "serde",
  "test-case",
  "toml",
+ "whir",
 ]
 
 [[package]]

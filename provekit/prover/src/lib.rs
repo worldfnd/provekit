@@ -1,7 +1,6 @@
 #[cfg(test)]
 use crate::r1cs::R1CSSolver;
 use {
-    crate::whir_r1cs::WhirR1CSProver,
     acir::native_types::{Witness, WitnessMap},
     anyhow::{ensure, Context, Result},
     provekit_common::{
@@ -24,6 +23,8 @@ use {
 mod r1cs;
 mod whir_r1cs;
 mod witness;
+
+pub use crate::whir_r1cs::{BlindingState, WhirR1CSCommitment, WhirR1CSProver};
 
 pub trait Prove {
     #[cfg(all(feature = "witness-generation", not(target_arch = "wasm32")))]

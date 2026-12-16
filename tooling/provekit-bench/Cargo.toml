@@ -31,7 +31,9 @@ test-case.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+ark-ff.workspace = true
 provekit-prover = { workspace = true, features = ["dishonest-prover"] }
+whir.workspace = true
 
 [lints]
 workspace = true
