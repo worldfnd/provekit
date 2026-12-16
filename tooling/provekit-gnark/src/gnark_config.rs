@@ -1,4 +1,5 @@
 use {
+    anyhow::{bail, Result},
     provekit_common::{PublicInputs, WhirConfig, WhirR1CSProof},
     serde::{Deserialize, Serialize},
     std::{fs::File, io::Write},
@@ -49,11 +50,13 @@ pub struct WHIRConfigGnark {
 }
 
 impl WHIRConfigGnark {
-    pub fn new(_whir_params: &WhirConfig) -> Self {
-        unimplemented!("gnark parameter export is not supported with zook")
+    /// Deprecated: gnark parameter export is not supported with ZOOK.
+    pub fn new(_whir_params: &WhirConfig) -> Result<Self> {
+        bail!("gnark parameter export is deprecated and not supported with zook")
     }
 }
 
+/// Deprecated: gnark parameter export is not supported with ZOOK.
 #[instrument(skip_all)]
 pub fn gnark_parameters(
     whir_params_witness: &WhirConfig,
@@ -64,9 +67,9 @@ pub fn gnark_parameters(
     num_challenges: usize,
     w1_size: usize,
     public_inputs: &PublicInputs,
-) -> GnarkConfig {
-    GnarkConfig {
-        whir_config_witness: WHIRConfigGnark::new(whir_params_witness),
+) -> Result<GnarkConfig> {
+    Ok(GnarkConfig {
+        whir_config_witness: WHIRConfigGnark::new(whir_params_witness)?,
         log_num_constraints: m_0,
         log_num_variables: m,
         log_a_num_terms: a_num_terms,
@@ -77,9 +80,10 @@ pub fn gnark_parameters(
         num_challenges,
         w1_size,
         public_inputs: public_inputs.clone(),
-    }
+    })
 }
 
+/// Deprecated: gnark parameter export is not supported with ZOOK.
 #[instrument(skip_all)]
 pub fn write_gnark_parameters_to_file(
     whir_params_witness: &WhirConfig,
@@ -91,7 +95,7 @@ pub fn write_gnark_parameters_to_file(
     w1_size: usize,
     public_inputs: &PublicInputs,
     file_path: &str,
-) {
+) -> Result<()> {
     let gnark_config = gnark_parameters(
         whir_params_witness,
         proof,
@@ -101,9 +105,8 @@ pub fn write_gnark_parameters_to_file(
         num_challenges,
         w1_size,
         public_inputs,
-    );
-    let mut file_params = File::create(file_path).unwrap();
-    file_params
-        .write_all(serde_json::to_string(&gnark_config).unwrap().as_bytes())
-        .expect("Writing gnark parameters to a file failed");
+    )?;
+    let mut file_params = File::create(file_path)?;
+    file_params.write_all(serde_json::to_string(&gnark_config)?.as_bytes())?;
+    Ok(())
 }

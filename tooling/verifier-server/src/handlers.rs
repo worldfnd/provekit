@@ -81,6 +81,10 @@ pub async fn verify_handler(
         result = verification_handle => {
             match result {
                 Ok(verification_result) => verification_result,
+                Err(join_error) if join_error.is_panic() => {
+                    warn!("Verification task panicked: {}", join_error);
+                    Err(AppError::Internal("Verification task panicked".into()))
+                }
                 Err(join_error) => {
                     warn!("Verification task was cancelled: {}", join_error);
                     Err(AppError::Cancelled)

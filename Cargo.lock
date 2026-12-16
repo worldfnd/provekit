@@ -3343,7 +3343,6 @@ dependencies = [
  "hex",
  "postcard",
  "provekit-common",
- "provekit-gnark",
  "provekit-prover",
  "provekit-r1cs-compiler",
  "provekit-verifier",
@@ -3412,12 +3411,11 @@ dependencies = [
 name = "provekit-gnark"
 version = "1.0.3"
 dependencies = [
- "ark-poly",
+ "anyhow",
  "provekit-common",
  "serde",
  "serde_json",
  "tracing",
- "whir",
 ]
 
 [[package]]
@@ -5653,7 +5651,6 @@ dependencies = [
  "chrono",
  "hex",
  "provekit-common",
- "provekit-gnark",
  "reqwest",
  "serde",
  "serde_json",

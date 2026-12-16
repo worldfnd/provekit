@@ -313,30 +313,13 @@ fn test_public_input_binding_exploit() {
         .expect("Proving with forged public inputs");
     // Public-input binding is verified inside WHIR (which absorbs the expected
     // public-input evaluation into its transcript before sampling queries).
-    // In debug builds, diverged STIR queries can request a different number of
-    // Merkle multiproof hints than recorded in WHIR's debug `pattern`, causing
-    // a debug-only `Transcript error:` panic before the Merkle root check.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Verifier::from_noir_proof_scheme(schema).verify(&forged_proof)
-    }));
-    match result {
-        Ok(Ok(())) => panic!("Forged public inputs should fail"),
-        Ok(Err(error)) => assert!(
-            error.to_string().contains("WHIR verification failed"),
-            "rejected for another reason: {error:#}"
-        ),
-        Err(payload) => {
-            let msg = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic>");
-            assert!(
-                cfg!(debug_assertions) && msg.contains("Transcript error:"),
-                "unexpected panic while verifying forged public inputs: {msg}"
-            );
-        }
-    }
+    let error = Verifier::from_noir_proof_scheme(schema)
+        .verify(&forged_proof)
+        .expect_err("Forged public inputs should fail");
+    assert!(
+        error.to_string().contains("WHIR verification failed"),
+        "rejected for another reason: {error:#}"
+    );
 }
 
 /// Noir bounds an index into an array of multi-field elements with the memory
