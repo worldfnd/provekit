@@ -7,7 +7,6 @@ use {
     },
     bn254_multiplier_constants::U64_P_MULTIPLES,
     rayon::iter::{IntoParallelRefMutIterator, ParallelIterator},
-    std::mem,
 };
 
 define_ntt!(
@@ -20,10 +19,12 @@ define_ntt!(
 
 pub fn ntt_nr_b51(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     let new_root = extend_roots_table(&ENGINE, codeword_size);
-    // SAFETY: `Fr` is `#[repr(transparent)]` over `BigInt<4>`, which is
-    // `#[repr(transparent)]` over `[u64; 4]`, so the layouts are identical.
-    let (roots, raw): (&[[u64; 4]], &mut [[u64; 4]]) =
-        unsafe { (mem::transmute(new_root.roots()), mem::transmute(values)) };
+    let (roots, raw) = unsafe {
+        (
+            &*(core::ptr::from_ref(new_root.roots()) as *const [[u64; 4]]),
+            &mut *(core::ptr::from_mut(values) as *mut [[u64; 4]]),
+        )
+    };
     interleaved_ntt_nr(roots, raw, codeword_size, num_groups);
     canonicalize_b51(raw);
 }
