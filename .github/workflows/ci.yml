@@ -45,6 +45,33 @@ jobs:
       - name: FFI Integration Tests
         run: cargo test -p provekit-ffi --test ffi_integration --release
 
+  unsafe_checks:
+    name: Miri and Kani (unsafe code)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup rust toolchain, cache and bins
+        uses: moonrepo/setup-rust@v1
+        with:
+          channel: nightly-2026-03-04
+          cache-base: main
+          components: miri
+      - name: Miri tests (unsafe code)
+        run: |
+          packages=$(scripts/unsafe_check_packages.py miri)
+          cargo miri test $packages --lib ::miri::
+        env:
+          # Tree Borrows: crossbeam-epoch (under rayon) fails Stacked Borrows.
+          # Ignore leaks: rayon's worker threads outlive the test.
+          # Disable isolation: the test runs ~1.7x slower with it.
+          MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-ignore-leaks -Zmiri-disable-isolation
+      - name: Install Kani
+        run: cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
+      - name: Kani proofs
+        run: |
+          packages=$(scripts/unsafe_check_packages.py kani)
+          cargo kani $packages
+
   cargo_clippy:
     name: Clippy (all features)
     runs-on: ubuntu-24.04-arm

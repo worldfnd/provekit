@@ -201,7 +201,10 @@ fn reverse_bits(val: usize, bits: u32) -> usize {
 /// * `order` - The order of the NTT (must be a power of 2 or zero)
 /// * `capacity` - Optional capacity hint for the vector. If `None`, defaults to
 ///   `n`. If provided, will use `max(capacity, n)` to ensure sufficient space.
-fn init_roots_reverse_ordered<W: Twiddle>(order: usize, capacity: Option<usize>) -> Vec<W> {
+pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
+    order: usize,
+    capacity: Option<usize>,
+) -> Vec<W> {
     assert!(order.is_power_of_two());
 
     match order / 2 {

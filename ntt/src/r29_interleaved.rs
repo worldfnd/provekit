@@ -108,6 +108,18 @@ pub fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
 ///
 /// When the shape is not [`supported`].
 pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize) -> Vec<Fr> {
+    let twiddles = extend_roots_table(&TWIDDLES, codeword_size);
+    ntt_nr_r29x4_with_roots(twiddles.roots(), blocks, codeword_size, num_groups)
+}
+
+/// [`ntt_nr_r29x4`] with the roots table passed in: at least
+/// `codeword_size / 2` entries, as `extend_roots_table` builds it.
+fn ntt_nr_r29x4_with_roots(
+    roots: &[[u32; 9]],
+    blocks: Vec<R29x4>,
+    codeword_size: usize,
+    num_groups: usize,
+) -> Vec<Fr> {
     let len = blocks.len() * 4;
     assert!(
         supported(len, codeword_size, num_groups),
@@ -117,19 +129,15 @@ pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize)
     // A boxed slice fixes the allocation size even if the input Vec had
     // spare capacity that wasn't a whole number of `Fr`s.
     let mut blocks = blocks.into_boxed_slice();
-    let twiddles = extend_roots_table(&TWIDDLES, codeword_size);
-    interleaved_ntt_nr(twiddles.roots(), &mut blocks, codeword_size, num_groups);
+    interleaved_ntt_nr(roots, &mut blocks, codeword_size, num_groups);
 
-    // SAFETY: the blocks are 8-aligned and the last layer left four
-    // canonical field elements at the front of each.
+    // blocks are 8 bits aligned (const check below)
     unsafe { close_gaps(blocks.as_mut_ptr().cast(), blocks.len()) };
 
-    // Note requires blocks.len() to be even but that is enforced earlier.
+    // const size of check checks that this conversion is valid
+    // + the const check in lib for Fr
     let capacity = blocks.len() * size_of::<R29x4>() / size_of::<Fr>();
     let ptr = Box::into_raw(blocks).cast::<Fr>();
-    // SAFETY: `Fr` is transparent over `BigInt<4>` over `[u64; 4]`.
-    // Compaction initialized the first `len` canonical Montgomery values.
-    // The allocation's size and alignment match `capacity` Frs exactly.
     let mut values = unsafe { Vec::from_raw_parts(ptr, len, capacity) };
     values.shrink_to_fit();
     values
@@ -162,5 +170,39 @@ unsafe fn close_gaps(base: *mut u8, num_blocks: usize) {
             let elements = base.add(b * src).cast::<[[u64; 4]; 4]>().read();
             base.add(b * dst).cast::<[[u64; 4]; 4]>().write(elements);
         }
+    }
+}
+
+/// Tests sized for Miri. CI runs every test in a module named `miri` under
+/// Miri (`.github/workflows/ci.yml`).
+#[cfg(test)]
+mod miri {
+    use {
+        super::*,
+        crate::{ark_interleaved, init_roots_reverse_ordered},
+    };
+
+    /// The unsafe code of [`ntt_nr_r29x4`] on its smallest shape, sized for
+    /// Miri: two blocks, one layer, and three spare blocks of input capacity
+    /// (not a whole number of `Fr`s). A codeword of 2 needs only the root 1,
+    /// so the roots tables have one entry instead of the 512 of [`TWIDDLES`],
+    /// which take Miri seconds to build.
+    #[test]
+    fn r29_small() {
+        let (codeword_size, num_groups) = (2, 1);
+        let values: Vec<Fr> = (0..8).map(|i| Fr::from(i * 7 + 1)).collect();
+        let mut blocks = Vec::with_capacity(2 + 3);
+        blocks.extend(
+            values
+                .chunks_exact(4)
+                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0))),
+        );
+        let roots: Vec<[u32; 9]> = init_roots_reverse_ordered(codeword_size, None);
+        let packed = ntt_nr_r29x4_with_roots(&roots, blocks, codeword_size, num_groups);
+
+        let mut ark = values;
+        let ark_roots: Vec<Fr> = init_roots_reverse_ordered(codeword_size, None);
+        ark_interleaved::interleaved_ntt_nr(&ark_roots, &mut ark, codeword_size, num_groups);
+        assert_eq!(packed, ark);
     }
 }
