@@ -5,7 +5,6 @@ mod noir_proof_scheme;
 pub mod prefix_covector;
 mod prover;
 mod r1cs;
-// pub mod skyscraper;
 pub mod sparse_matrix;
 pub mod utils;
 mod verifier;
@@ -49,9 +48,5 @@ pub fn register_ntt() {
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<FieldElement>> =
             Arc::new(whir::algebra::ntt::NttEngine::<FieldElement>::new_from_fftfield());
         whir::algebra::ntt::NTT.insert(ntt);
-
-        // let skyscraper: Arc<dyn whir::hash::HashEngine> =
-        //     Arc::new(skyscraper::SkyscraperHashEngine);
-        // whir::hash::ENGINES.register(skyscraper);
     });
 }

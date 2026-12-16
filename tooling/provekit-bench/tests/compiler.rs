@@ -311,13 +311,13 @@ fn test_public_input_binding_exploit() {
     let forged_proof = dishonest_prover
         .prove_dishonestly(witness, Some(forged_inputs))
         .expect("Proving with forged public inputs");
-    // Public-input binding is verified inside WHIR (which absorbs the expected
-    // public-input evaluation into its transcript before sampling queries).
     let error = Verifier::from_noir_proof_scheme(schema)
         .verify(&forged_proof)
         .expect_err("Forged public inputs should fail");
     assert!(
-        error.to_string().contains("WHIR verification failed"),
+        error
+            .to_string()
+            .contains("Public input binding check failed"),
         "rejected for another reason: {error:#}"
     );
 }

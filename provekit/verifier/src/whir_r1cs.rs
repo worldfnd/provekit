@@ -164,7 +164,10 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                 alphas_2,
             );
 
-            let public_1 = expected_public_input_eval(x, public_inputs);
+            let public_1: FieldElement = arthur
+                .prover_hint()
+                .map_err(|_| anyhow::anyhow!("Failed to read public_1"))?;
+            verify_public_input_binding(public_1, x, public_inputs)?;
             weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
             let evaluations_1 = vec![public_1, evals_1[0], evals_1[1], evals_1[2], blinding_eval];
             let mut evaluations_2 = evals_2.to_vec();
@@ -227,7 +230,10 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                 alphas,
             );
 
-            let public_eval = expected_public_input_eval(x, public_inputs);
+            let public_eval: FieldElement = arthur
+                .prover_hint()
+                .map_err(|_| anyhow::anyhow!("Failed to read public eval"))?;
+            verify_public_input_binding(public_eval, x, public_inputs)?;
             weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
             let evaluations = vec![public_eval, evals[0], evals[1], evals[2], blinding_eval];
 
@@ -331,6 +337,27 @@ fn expected_challenge_eval(x: FieldElement, challenges: &[FieldElement]) -> Fiel
         x_pow *= x;
     }
     expected
+}
+
+/// Verify that the prover's claimed public evaluation matches the expected
+/// inner product of `make_public_weight(x, …)` with the R1CS constant `1` at
+/// position 0 and public inputs at positions `1..=N`.
+///
+/// The prover sends this evaluation as an out-of-band hint (not absorbed into
+/// the transcript separately, since WHIR absorbs all linear forms and
+/// evaluations before sampling its RLC challenge) so mismatches fail
+/// immediately with a dedicated error rather than a generic WHIR failure.
+fn verify_public_input_binding(
+    public_eval: FieldElement,
+    x: FieldElement,
+    public_inputs: &PublicInputs,
+) -> Result<()> {
+    let expected = expected_public_input_eval(x, public_inputs);
+    ensure!(
+        public_eval == expected,
+        "Public input binding check failed: expected {expected:?}, got {public_eval:?}"
+    );
+    Ok(())
 }
 
 /// Compute `1 + Σ x^{i+1} · public_inputs[i]`, the expected inner product of

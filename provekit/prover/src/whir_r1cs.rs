@@ -192,6 +192,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
             merlin.prover_hints(&evals);
 
             let public_eval = compute_public_eval(x, public_inputs.len(), &full_witness);
+            merlin.prover_hint(&public_eval);
             drop(full_witness);
 
             let mut weights =
@@ -242,6 +243,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
             merlin.prover_hints(&evals_2);
 
             let public_1 = compute_public_eval(x, public_inputs.len(), w1_witness);
+            merlin.prover_hint(&public_1);
 
             let challenge_eval = (!self.challenge_offsets.is_empty())
                 .then(|| compute_challenge_eval(x, &self.challenge_offsets, w2_witness));

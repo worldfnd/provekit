@@ -6,7 +6,7 @@ use {
     provekit_prover::WhirR1CSProver,
     provekit_r1cs_compiler::WhirR1CSSchemeBuilder,
     provekit_verifier::WhirR1CSVerifier,
-    whir::transcript::{ProverState, VerifierMessage},
+    whir::transcript::{Encoding, ProverState, VerifierMessage},
 };
 
 const CASES: [bool; 2] = [false, true];
@@ -37,7 +37,8 @@ fn prove(
         usize::from(pair),
         if pair { vec![0] } else { vec![] },
         num_public_inputs > 0,
-    );
+    )
+    .expect("valid WHIR scheme");
     let instance = public.hash_bytes();
     let ds = scheme.create_domain_separator().instance(&instance);
     let mut prover = ProverState::<TranscriptSponge>::new(&ds);
@@ -80,6 +81,40 @@ fn constant_one_is_bound_without_public_inputs() {
             .verify(&proof, &public, &r1cs)
             .expect_err(&format!("invalid constant must fail: pair={pair}"));
         assert!(
+            err.to_string()
+                .contains("Public input binding check failed"),
+            "rejected for unexpected reason (pair={pair}): {err:#}"
+        );
+    }
+}
+
+#[test]
+fn spoofed_public_eval_hint_is_rejected_by_whir() {
+    let public = PublicInputs::new();
+    let zero_encoded = FieldElement::ZERO.encode();
+    let one_encoded = FieldElement::ONE.encode();
+    let zero_bytes: &[u8] = zero_encoded.as_ref();
+    let one_bytes: &[u8] = one_encoded.as_ref();
+    let elem_len = one_bytes.len();
+
+    for pair in CASES {
+        let (r1cs, scheme, mut proof) = prove(pair, 0, FieldElement::ZERO, &public);
+        // Hint layout before WHIR: blinding_eval (1), alpha evals (3 or 6), public_eval
+        // (1).
+        let offset = if pair { 7 * elem_len } else { 4 * elem_len };
+        assert_eq!(
+            &proof.hints[offset..offset + elem_len],
+            zero_bytes,
+            "public_eval hint slot mismatch (pair={pair})"
+        );
+        // Spoof the hint to the verifier's expected value so the early check passes;
+        // WHIR must still reject the forged witness commitment.
+        proof.hints[offset..offset + elem_len].copy_from_slice(one_bytes);
+
+        let err = scheme.verify(&proof, &public, &r1cs).expect_err(&format!(
+            "spoofed public_eval hint must still fail in WHIR: pair={pair}"
+        ));
+        assert!(
             err.to_string().contains("WHIR verification failed"),
             "rejected for unexpected reason (pair={pair}): {err:#}"
         );
@@ -95,7 +130,8 @@ fn forged_public_input_is_rejected() {
             .verify(&proof, &forged, &r1cs)
             .expect_err(&format!("forged public input must fail: pair={pair}"));
         assert!(
-            err.to_string().contains("WHIR verification failed"),
+            err.to_string()
+                .contains("Public input binding check failed"),
             "rejected for unexpected reason (pair={pair}): {err:#}"
         );
     }

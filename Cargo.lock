@@ -3390,7 +3390,6 @@ dependencies = [
  "tracing",
  "whir",
  "xz2",
- "zerocopy",
  "zstd",
 ]
 

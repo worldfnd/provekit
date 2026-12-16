@@ -414,7 +414,8 @@ pub fn make_challenge_weight(
 }
 
 /// Evaluate `Σ xⁱ · polynomial[challenge_offsets[i]]` — the challenge binding
-/// value that the prover sends as a transcript-bound message.
+/// claim passed to WHIR (not sent separately; the verifier recomputes the
+/// expected value from the Fiat-Shamir challenges).
 #[must_use]
 pub fn compute_challenge_eval(
     x: FieldElement,
