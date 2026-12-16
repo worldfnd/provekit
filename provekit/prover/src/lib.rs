@@ -1,9 +1,8 @@
 #[cfg(test)]
 use crate::r1cs::R1CSSolver;
 use {
-    crate::whir_r1cs::WhirR1CSProver,
     acir::native_types::{Witness, WitnessMap},
-    anyhow::{Context, Result},
+    anyhow::{ensure, Context, Result},
     provekit_common::{
         utils::noir_to_native, FieldElement, NoirElement, NoirProof, Prover, PublicInputs,
         TranscriptSponge,
@@ -24,6 +23,8 @@ use {
 mod r1cs;
 mod whir_r1cs;
 mod witness;
+
+pub use crate::whir_r1cs::{BlindingState, WhirR1CSCommitment, WhirR1CSProver};
 
 pub trait Prove {
     #[cfg(all(feature = "witness-generation", not(target_arch = "wasm32")))]
@@ -155,6 +156,14 @@ impl ProveR1CS for Prover {
         drop(self.witness_generator);
 
         let r1cs = self.r1cs;
+        if checked {
+            ensure!(
+                public_inputs.len() == r1cs.num_public_inputs,
+                "Public input count mismatch: expected {}, got {}",
+                r1cs.num_public_inputs,
+                public_inputs.len()
+            );
+        }
         let num_witnesses = r1cs.num_witnesses();
         let num_constraints = r1cs.num_constraints();
 
@@ -164,7 +173,7 @@ impl ProveR1CS for Prover {
             .whir_for_witness
             .create_domain_separator()
             .instance(&instance);
-        let mut merlin = ProverState::new(&ds, TranscriptSponge::default());
+        let mut merlin = ProverState::<TranscriptSponge>::new(&ds);
 
         let mut witness: Vec<Option<FieldElement>> = vec![None; num_witnesses];
 

@@ -1,7 +1,7 @@
 mod whir_r1cs;
 
+pub use crate::whir_r1cs::WhirR1CSVerifier;
 use {
-    crate::whir_r1cs::WhirR1CSVerifier,
     anyhow::{Context, Result},
     provekit_common::{NoirProof, Verifier},
     tracing::instrument,

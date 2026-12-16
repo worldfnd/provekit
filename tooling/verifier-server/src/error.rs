@@ -20,6 +20,8 @@ pub enum AppError {
     DownloadFailed(String),
     /// Internal server error
     Internal(String),
+    /// Feature or endpoint is not implemented / deprecated
+    NotImplemented(String),
     /// Timeout occurred
     Timeout,
     /// Request was cancelled
@@ -33,6 +35,7 @@ impl fmt::Display for AppError {
             AppError::VerificationFailed(msg) => write!(f, "Verification failed: {}", msg),
             AppError::DownloadFailed(msg) => write!(f, "Download failed: {}", msg),
             AppError::Internal(msg) => write!(f, "Internal error: {}", msg),
+            AppError::NotImplemented(msg) => write!(f, "Not implemented: {}", msg),
             AppError::Timeout => write!(f, "Request timeout"),
             AppError::Cancelled => write!(f, "Request cancelled"),
         }
@@ -63,6 +66,11 @@ impl IntoResponse for AppError {
                     "INTERNAL_ERROR",
                 )
             }
+            AppError::NotImplemented(_) => (
+                StatusCode::NOT_IMPLEMENTED,
+                self.to_string(),
+                "NOT_IMPLEMENTED",
+            ),
             AppError::Timeout => (StatusCode::REQUEST_TIMEOUT, self.to_string(), "TIMEOUT"),
             AppError::Cancelled => (StatusCode::REQUEST_TIMEOUT, self.to_string(), "CANCELLED"),
         };
@@ -93,3 +101,14 @@ impl From<serde_json::Error> for AppError {
 
 /// Result type alias for application operations
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_implemented_maps_to_501() {
+        let response = AppError::NotImplemented("gnark deprecated".to_string()).into_response();
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+}

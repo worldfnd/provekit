@@ -13,11 +13,8 @@ repository.workspace = true
 # Workspace crates
 provekit-common.workspace = true
 
-# Cryptography and proof systems
-ark-poly.workspace = true
-whir.workspace = true
-
 # 3rd party
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

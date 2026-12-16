@@ -10,9 +10,6 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Workspace crates
-# skyscraper.workspace = true
-
 # Noir language
 acir.workspace = true
 noirc_abi.workspace = true
@@ -23,7 +20,6 @@ ark-ff.workspace = true
 ark-serialize.workspace = true
 ark-std.workspace = true
 spongefish.workspace = true
-spongefish-pow.workspace = true
 whir.workspace = true
 
 # 3rd party
@@ -41,7 +37,6 @@ serde_json.workspace = true
 sha2.workspace = true
 sha3.workspace = true
 tracing.workspace = true
-zerocopy.workspace = true
 
 # Target-specific dependencies: only on non-WASM targets
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

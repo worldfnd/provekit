@@ -92,7 +92,7 @@ impl NoirProofSchemeBuilder for NoirProofScheme {
             num_challenges,
             challenge_offsets,
             has_public_inputs,
-        );
+        )?;
 
         Ok(Self {
             program: program.bytecode,

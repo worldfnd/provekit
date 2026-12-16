@@ -10,7 +10,6 @@ use {
         services::artifact::ArtifactPaths,
     },
     provekit_common::{NoirProof, Verifier},
-    provekit_gnark::write_gnark_parameters_to_file,
     std::time::Instant,
     tokio_util::sync::CancellationToken,
     tracing::{info, warn},
@@ -66,41 +65,18 @@ impl VerificationService {
     }
 
     /// Prepare gnark parameters file for verification
+    ///
+    /// Deprecated: gnark/Groth16 recursive verification is disabled and not
+    /// supported with the ZOOK witness commitment.
     fn prepare_gnark_parameters(
         &self,
-        proof: &NoirProof,
-        verifier: &Verifier,
-        paths: &ArtifactPaths,
+        _proof: &NoirProof,
+        _verifier: &Verifier,
+        _paths: &ArtifactPaths,
     ) -> AppResult<()> {
-        info!(
-            gnark_params_file = %paths.gnark_params_file.display(),
-            "Preparing gnark parameters"
-        );
-
-        let gnark_params_path = paths
-            .gnark_params_file
-            .to_str()
-            .ok_or_else(|| AppError::Internal("Invalid gnark params path".to_string()))?;
-
-        let whir_scheme = verifier
-            .whir_for_witness
-            .as_ref()
-            .ok_or_else(|| AppError::Internal("WHIR scheme not found in verifier".to_string()))?;
-
-        write_gnark_parameters_to_file(
-            &whir_scheme.whir_witness.blinded_polynomial,
-            &proof.whir_r1cs_proof,
-            whir_scheme.m_0,
-            whir_scheme.m,
-            whir_scheme.a_num_terms,
-            whir_scheme.num_challenges,
-            whir_scheme.w1_size,
-            &proof.public_inputs,
-            gnark_params_path,
-        );
-
-        info!("Gnark parameters prepared successfully");
-        Ok(())
+        Err(AppError::NotImplemented(
+            "gnark parameter export is deprecated and not supported with zook".to_string(),
+        ))
     }
 
     /// Execute the external verifier binary

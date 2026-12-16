@@ -53,20 +53,24 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             r1cs.num_public_inputs,
             public_inputs.len()
         );
+        ensure!(
+            r1cs.num_public_inputs < self.w1_size,
+            "Constant and public inputs exceed w1_size: {} public inputs, w1_size = {}",
+            r1cs.num_public_inputs,
+            self.w1_size
+        );
 
         let instance = public_inputs.hash_bytes();
         let ds = self.create_domain_separator().instance(&instance);
         let whir_proof = Proof {
             narg_string: proof.narg_string.clone(),
-            hints: proof.hints.clone(),
-            #[cfg(debug_assertions)]
-            pattern: proof.pattern.clone(),
+            hints:       proof.hints.clone(),
         };
-        let mut arthur = VerifierState::new(&ds, &whir_proof, TranscriptSponge::default());
+        let mut arthur = VerifierState::<TranscriptSponge>::new(&ds, &whir_proof);
 
         let commitment_1 = self
             .whir_witness
-            .receive_commitments(&mut arthur)
+            .receive_commitment(&mut arthur)
             .map_err(|_| anyhow::anyhow!("Failed to parse commitment 1"))?;
 
         let (commitment_2, logup_challenges) = if self.num_challenges > 0 {
@@ -75,7 +79,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             (
                 Some(
                     self.whir_witness
-                        .receive_commitments(&mut arthur)
+                        .receive_commitment(&mut arthur)
                         .map_err(|_| anyhow::anyhow!("Failed to parse commitment 2"))?,
                 ),
                 logup_challenges,
@@ -91,16 +95,6 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
         let data_from_sumcheck_verifier = sumcheck_result.context("while verifying sumcheck")?;
         let (at, bt, ct) = transposed;
 
-        let public_inputs_hash_buf: FieldElement = arthur
-            .prover_message()
-            .map_err(|_| anyhow::anyhow!("Failed to read public inputs hash"))?;
-        let expected_public_inputs_hash = public_inputs.hash();
-        ensure!(
-            public_inputs_hash_buf == expected_public_inputs_hash,
-            "Public inputs hash mismatch: expected {:?}, got {:?}",
-            expected_public_inputs_hash,
-            public_inputs_hash_buf
-        );
         let x: FieldElement = arthur.verifier_message();
 
         let alphas = multiply_transposed_by_eq_alpha(
@@ -111,6 +105,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             r1cs,
         );
 
+        let num_witnesses = r1cs.num_witnesses();
         let blinding_eval = data_from_sumcheck_verifier.blinding_eval;
         let blinding_weights = expand_powers::<4>(&data_from_sumcheck_verifier.alpha);
         let domain_size = 1usize << self.m;
@@ -133,51 +128,55 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
 
             let evals_1: [FieldElement; 3] = [
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_1[0]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_1[1]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_1[2]"))?,
             ];
             let evals_2: [FieldElement; 3] = [
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_2[0]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_2[1]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_2[2]"))?,
             ];
 
-            let mut weights_1 = build_prefix_covectors(self.m, alphas_1);
-            let weights_2 = build_prefix_covectors(self.m, alphas_2);
+            let mut weights_1 = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                0..self.w1_size,
+                alphas_1,
+            );
+            let weights_2 = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                self.w1_size..num_witnesses,
+                alphas_2,
+            );
 
-            let mut evaluations_1 = if !public_inputs.is_empty() {
-                let public_1: FieldElement = arthur
-                    .prover_message()
-                    .map_err(|_| anyhow::anyhow!("Failed to read public_1"))?;
-                verify_public_input_binding(public_1, x, public_inputs)?;
-                weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
-                vec![public_1, evals_1[0], evals_1[1], evals_1[2]]
-            } else {
-                evals_1.to_vec()
-            };
-            evaluations_1.push(blinding_eval);
+            let public_1: FieldElement = arthur
+                .prover_hint()
+                .map_err(|_| anyhow::anyhow!("Failed to read public_1"))?;
+            verify_public_input_binding(public_1, x, public_inputs)?;
+            weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
+            let evaluations_1 = vec![public_1, evals_1[0], evals_1[1], evals_1[2], blinding_eval];
             let mut evaluations_2 = evals_2.to_vec();
 
-            // Challenge binding: read the prover's claimed evaluation and verify
-            // that it matches the expected inner product of challenges with the
-            // committed w2 polynomial.
+            // Challenge binding: compute the expected inner product of the
+            // Fiat-Shamir challenges directly and pass it to WHIR, which binds
+            // the form and evaluation before sampling its RLC challenge.
             let challenge_weight = if !self.challenge_offsets.is_empty() {
-                let challenge_eval: FieldElement = arthur
-                    .prover_message()
-                    .map_err(|_| anyhow::anyhow!("Failed to read challenge eval"))?;
-                verify_challenge_binding(challenge_eval, x, &logup_challenges)?;
+                let challenge_eval = expected_challenge_eval(x, &logup_challenges);
                 evaluations_2.push(challenge_eval);
                 Some(make_challenge_weight(x, &self.challenge_offsets, self.m))
             } else {
@@ -191,7 +190,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             weight_refs_1.push(&blinding_covector as &dyn LinearForm<FieldElement>);
 
             self.whir_witness
-                .verify(&mut arthur, &weight_refs_1, &evaluations_1, &commitment_1)
+                .verify(&mut arthur, commitment_1, &weight_refs_1, &evaluations_1)
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed for c1"))?;
 
             let mut weight_refs_2: Vec<&dyn LinearForm<FieldElement>> = weights_2
@@ -202,7 +201,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                 weight_refs_2.push(cw as &dyn LinearForm<FieldElement>);
             }
             self.whir_witness
-                .verify(&mut arthur, &weight_refs_2, &evaluations_2, &commitment_2)
+                .verify(&mut arthur, commitment_2, &weight_refs_2, &evaluations_2)
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed for c2"))?;
 
             (
@@ -213,29 +212,30 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
         } else {
             let evals: [FieldElement; 3] = [
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals[0]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals[1]"))?,
                 arthur
-                    .prover_message()
+                    .prover_hint()
                     .map_err(|_| anyhow::anyhow!("Failed to read evals[2]"))?,
             ];
 
-            let mut weights = build_prefix_covectors(self.m, alphas);
+            let mut weights = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                0..num_witnesses,
+                alphas,
+            );
 
-            let mut evaluations = if !public_inputs.is_empty() {
-                let public_eval: FieldElement = arthur
-                    .prover_message()
-                    .map_err(|_| anyhow::anyhow!("Failed to read public eval"))?;
-                verify_public_input_binding(public_eval, x, public_inputs)?;
-                weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
-                vec![public_eval, evals[0], evals[1], evals[2]]
-            } else {
-                evals.to_vec()
-            };
-            evaluations.push(blinding_eval);
+            let public_eval: FieldElement = arthur
+                .prover_hint()
+                .map_err(|_| anyhow::anyhow!("Failed to read public eval"))?;
+            verify_public_input_binding(public_eval, x, public_inputs)?;
+            weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
+            let evaluations = vec![public_eval, evals[0], evals[1], evals[2], blinding_eval];
 
             let mut weight_refs: Vec<&dyn LinearForm<FieldElement>> = weights
                 .iter()
@@ -244,7 +244,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             weight_refs.push(&blinding_covector as &dyn LinearForm<FieldElement>);
 
             self.whir_witness
-                .verify(&mut arthur, &weight_refs, &evaluations, &commitment_1)
+                .verify(&mut arthur, commitment_1, &weight_refs, &evaluations)
                 .map_err(|_| anyhow::anyhow!("WHIR verification failed"))?;
 
             (evals[0], evals[1], evals[2])
@@ -310,7 +310,7 @@ pub fn run_sumcheck_verifier(
     }
 
     let blinding_eval: FieldElement = arthur
-        .prover_message()
+        .prover_hint()
         .map_err(|_| anyhow::anyhow!("Failed to read blinding eval"))?;
 
     let f_at_alpha = saved_val_for_sumcheck_equality_assertion - rho * blinding_eval;
@@ -323,49 +323,52 @@ pub fn run_sumcheck_verifier(
     })
 }
 
-/// Verify that `challenge_eval == Σ xⁱ · challenges[i]`.
+/// Compute `Σ xⁱ · challenges[i]`, the expected inner product of
+/// `make_challenge_weight(x, …)` with the committed w2 polynomial.
 ///
-/// The prover sends `challenge_eval` as a transcript-bound message, and WHIR
-/// verifies that it equals the inner product of `make_challenge_weight(x, …)`
-/// with the committed w2 polynomial.  This function independently recomputes
-/// the expected value from the Fiat-Shamir `challenges` (which the verifier
-/// already knows) and checks equality, ensuring the committed w2 polynomial
-/// stores the correct challenge values at the declared offsets.
-fn verify_challenge_binding(
-    challenge_eval: FieldElement,
-    x: FieldElement,
-    challenges: &[FieldElement],
-) -> Result<()> {
+/// WHIR absorbs this value together with the challenge linear form before
+/// sampling its RLC challenge, ensuring the committed w2 polynomial stores the
+/// correct Fiat-Shamir challenge values at the declared offsets.
+fn expected_challenge_eval(x: FieldElement, challenges: &[FieldElement]) -> FieldElement {
     let mut expected = FieldElement::zero();
     let mut x_pow = FieldElement::one();
     for &ch in challenges {
         expected += x_pow * ch;
         x_pow *= x;
     }
-    ensure!(
-        challenge_eval == expected,
-        "Challenge binding check failed: prover's challenge_eval does not match expected value"
-    );
-    Ok(())
+    expected
 }
 
-/// Verify that the prover's claimed public evaluation matches the known public
-/// inputs. The weight covers positions `[0, 1, ..., N]` where position 0 is the
-/// R1CS constant `1` and positions `1..=N` are the public inputs.
+/// Verify that the prover's claimed public evaluation matches the expected
+/// inner product of `make_public_weight(x, …)` with the R1CS constant `1` at
+/// position 0 and public inputs at positions `1..=N`.
+///
+/// The prover sends this evaluation as an out-of-band hint (not absorbed into
+/// the transcript separately, since WHIR absorbs all linear forms and
+/// evaluations before sampling its RLC challenge) so mismatches fail
+/// immediately with a dedicated error rather than a generic WHIR failure.
 fn verify_public_input_binding(
     public_eval: FieldElement,
     x: FieldElement,
     public_inputs: &PublicInputs,
 ) -> Result<()> {
+    let expected = expected_public_input_eval(x, public_inputs);
+    ensure!(
+        public_eval == expected,
+        "Public input binding check failed: expected {expected:?}, got {public_eval:?}"
+    );
+    Ok(())
+}
+
+/// Compute `1 + Σ x^{i+1} · public_inputs[i]`, the expected inner product of
+/// `make_public_weight(x, …)` with the committed w1 polynomial covering the
+/// R1CS constant `1` at position 0 and public inputs at positions `1..=N`.
+fn expected_public_input_eval(x: FieldElement, public_inputs: &PublicInputs) -> FieldElement {
     let mut expected = FieldElement::one();
     let mut x_pow = x;
     for &pi in &public_inputs.0 {
         expected += x_pow * pi;
         x_pow *= x;
     }
-    ensure!(
-        public_eval == expected,
-        "Public input binding check failed: expected {expected:?}, got {public_eval:?}"
-    );
-    Ok(())
+    expected
 }

@@ -209,18 +209,18 @@ fn test_noir_proof_encode_decode_roundtrip() {
     let circuit_path = test_case_path.join(format!("target/{package_name}.json"));
     let schema = NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme");
 
-    let proof = Prover::from_noir_proof_scheme(schema)
+    let proof = Prover::from_noir_proof_scheme(schema.clone())
         .prove_with_inputs(r#"{"a": "5", "b": "3"}"#, Format::Json)
         .expect("Proving");
 
     let encoded = proof.encode().expect("encode");
     let decoded = provekit_common::NoirProof::decode(&encoded).expect("decode");
+    assert_eq!(proof, decoded, "decoded proof must equal original");
 
-    // Re-encoding the decoded proof must be byte-identical to the first
-    // encoding — this proves the wire form roundtrips. (We can't assert
-    // structural equality because `WhirR1CSProof::pattern` is `skip_serializing`,
-    // and we can't re-verify the decoded proof in debug builds because the
-    // whir verifier asserts `!pattern.is_empty()`.)
+    Verifier::from_noir_proof_scheme(schema)
+        .verify(&decoded)
+        .expect("decoded proof must verify");
+
     let reencoded = decoded.encode().expect("re-encode");
     assert_eq!(
         encoded, reencoded,

@@ -1,6 +1,5 @@
 mod analyze_pkp;
 mod circuit_stats;
-mod generate_gnark_inputs;
 mod prepare;
 mod prove;
 mod show_inputs;
@@ -44,7 +43,6 @@ enum Commands {
     Prove(prove::Args),
     CircuitStats(circuit_stats::Args),
     Verify(verify::Args),
-    GenerateGnarkInputs(generate_gnark_inputs::Args),
     ShowInputs(show_inputs::Args),
 }
 
@@ -62,7 +60,6 @@ impl Command for Commands {
             Self::Prove(args) => args.run(),
             Self::CircuitStats(args) => args.run(),
             Self::Verify(args) => args.run(),
-            Self::GenerateGnarkInputs(args) => args.run(),
             Self::ShowInputs(args) => args.run(),
         }
     }
