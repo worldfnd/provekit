@@ -3,7 +3,7 @@ use {
     ark_bn254::Fr,
     bn254_multiplier::{
         rne,
-        utils::{self, addv, div_p_2b, subtraction_reduce},
+        utils::{self, add, div_p_2b, subtraction_reduce},
     },
     bn254_multiplier_constants::U64_P_MULTIPLES,
     rayon::iter::{IntoParallelRefMutIterator, ParallelIterator},
@@ -30,8 +30,8 @@ fn b51_kernel(even: &mut [u64; 4], odd: &mut [u64; 4], omega: &[u64; 4]) {
     // subtraction_reduce here reduces any value in [0,2**256) value to [0,2.3p)
     // creating our invariant
     let f = rne::mono::mul(*odd, *omega);
-    let l = subtraction_reduce(div_p_2b, addv(*even, f));
-    let r = subtraction_reduce(div_p_2b, addv(*even, utils::sub(U64_P_MULTIPLES[3], f)));
+    let l = subtraction_reduce(div_p_2b, add(*even, f).0);
+    let r = subtraction_reduce(div_p_2b, add(*even, utils::sub(U64_P_MULTIPLES[3], f)).0);
     (*even, *odd) = (l, r);
 }
 

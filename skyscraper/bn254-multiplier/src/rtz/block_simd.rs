@@ -8,7 +8,7 @@ use {
             },
         },
         subarray,
-        utils::{addv, carrying_mul_add, reduce_ct},
+        utils::{add, carrying_mul_add, reduce_ct},
     },
     bn254_multiplier_constants::{U64_I1, U64_I2, U64_I3, U64_MU0, U64_P},
     core::{
@@ -243,7 +243,7 @@ pub fn block_sqr(
     (s_r3[2], s_r3[3]) = carrying_mul_add(s_t[2], U64_I1[2], s_r3[2], 0);
     (s_r3[3], s_r3[4]) = carrying_mul_add(s_t[2], U64_I1[3], s_r3[3], 0);
 
-    let s_s = addv(addv(subarray!(s_t, 3, 5), s_r1), addv(s_r2, s_r3));
+    let s_s = add(add(subarray!(s_t, 3, 5), s_r1).0, add(s_r2, s_r3).0).0;
     // ---------------------------------------------------------------------------------------------
     // -- [FINAL]
     // ----------------------------------------------------------------------------------
@@ -253,7 +253,7 @@ pub fn block_sqr(
     (s_mp[1], s_mp[2]) = carrying_mul_add(s_m, U64_P[1], s_mp[1], 0);
     (s_mp[2], s_mp[3]) = carrying_mul_add(s_m, U64_P[2], s_mp[2], 0);
     (s_mp[3], s_mp[4]) = carrying_mul_add(s_m, U64_P[3], s_mp[3], 0);
-    let s0 = reduce_ct(subarray!(addv(s_s, s_mp), 1, 4));
+    let s0 = reduce_ct(subarray!(add(s_s, s_mp).0, 1, 4));
 
     let m = (s[0] * Simd::splat(U52_NP0)).bitand(Simd::splat(MASK52));
     let mp = smult_noinit_simd(m, U52_P);
@@ -491,7 +491,7 @@ pub fn block_mul(
     (s_r3[2], s_r3[3]) = carrying_mul_add(s_t[2], U64_I1[2], s_r3[2], 0);
     (s_r3[3], s_r3[4]) = carrying_mul_add(s_t[2], U64_I1[3], s_r3[3], 0);
 
-    let s_s = addv(addv(subarray!(s_t, 3, 5), s_r1), addv(s_r2, s_r3));
+    let s_s = add(add(subarray!(s_t, 3, 5), s_r1).0, add(s_r2, s_r3).0).0;
     // ---------------------------------------------------------------------------------------------
     // -- [FINAL]
     // --------------------------------------------------------0-------------------------
@@ -501,7 +501,7 @@ pub fn block_mul(
     (s_mp[1], s_mp[2]) = carrying_mul_add(s_m, U64_P[1], s_mp[1], 0);
     (s_mp[2], s_mp[3]) = carrying_mul_add(s_m, U64_P[2], s_mp[2], 0);
     (s_mp[3], s_mp[4]) = carrying_mul_add(s_m, U64_P[3], s_mp[3], 0);
-    let s0 = reduce_ct(subarray!(addv(s_s, s_mp), 1, 4));
+    let s0 = reduce_ct(subarray!(add(s_s, s_mp).0, 1, 4));
 
     let m = (s[0] * Simd::splat(U52_NP0)).bitand(Simd::splat(MASK52));
     let mp = smult_noinit_simd(m, U52_P);
