@@ -63,9 +63,9 @@ fn compile_workspace_once(workspace_path: &Path) {
     }
 }
 
-fn test_compiler(test_case_path: impl AsRef<Path>) {
-    let test_case_path = test_case_path.as_ref();
-
+/// Compiles the Noir workspace at `test_case_path` once and loads its proof
+/// scheme.
+fn load_proof_scheme(test_case_path: &Path) -> NoirProofScheme {
     compile_workspace_once(test_case_path);
 
     let nargo_toml_path = test_case_path.join("Nargo.toml");
@@ -76,9 +76,14 @@ fn test_compiler(test_case_path: impl AsRef<Path>) {
     let package_name = nargo_toml.package.name;
 
     let circuit_path = test_case_path.join(format!("target/{package_name}.json"));
-    let witness_file_path = test_case_path.join("Prover.toml");
+    NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme")
+}
 
-    let schema = NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme");
+fn test_compiler(test_case_path: impl AsRef<Path>) {
+    let test_case_path = test_case_path.as_ref();
+
+    let schema = load_proof_scheme(test_case_path);
+    let witness_file_path = test_case_path.join("Prover.toml");
     let prover = Prover::from_noir_proof_scheme(schema.clone());
     let mut verifier = Verifier::from_noir_proof_scheme(schema.clone());
 
@@ -171,15 +176,7 @@ fn case(path: &str) {
 #[test_case("../../noir-examples/noir-r1cs-test-programs/acir_assert_zero", 3; "single commitment")]
 #[test_case("../../noir-examples/noir-r1cs-test-programs/simplest-read-only-memory", 6; "dual commitment")]
 fn opening_masks_have_full_rank(test_case_path: &str, num_openings: usize) {
-    let test_case_path = Path::new(test_case_path);
-    compile_workspace_once(test_case_path);
-
-    let nargo_toml =
-        std::fs::read_to_string(test_case_path.join("Nargo.toml")).expect("Reading Nargo.toml");
-    let nargo_toml: NargoToml = toml::from_str(&nargo_toml).expect("Deserializing Nargo.toml");
-    let circuit_path = test_case_path.join(format!("target/{}.json", nargo_toml.package.name));
-    let schema = NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme");
-    let prover = Prover::from_noir_proof_scheme(schema);
+    let prover = Prover::from_noir_proof_scheme(load_proof_scheme(Path::new(test_case_path)));
 
     let split = &prover.split_witness_builders;
     let masks: Vec<usize> = [&split.w1_layers, &split.w2_layers]
