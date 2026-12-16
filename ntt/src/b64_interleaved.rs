@@ -19,18 +19,10 @@ define_ntt!(
 /// values.
 pub fn ntt_nr_b64(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     let new_root = extend_roots_table(&ENGINE, codeword_size);
-    // SAFETY: `Fr` is transparent over `BigInt<4>` over `[u64; 4]` (size and
-    // alignment checked below), and any `[u64; 4]` is a valid `BigInt<4>`, so
-    // the `Fr`s are valid again however the transform leaves them; the last
-    // layer leaves them canonical.
+    // const check in lib ensure this cast is safe.
     let limbs = unsafe { &mut *(core::ptr::from_mut(values) as *mut [[u64; 4]]) };
     interleaved_ntt_nr(new_root.roots(), limbs, codeword_size, num_groups)
 }
-
-const _: () = {
-    assert!(size_of::<Fr>() == size_of::<[u64; 4]>());
-    assert!(align_of::<Fr>() == align_of::<[u64; 4]>());
-};
 
 /// Inputs and outputs below 2p; the twiddles are canonical.
 #[inline(always)]
