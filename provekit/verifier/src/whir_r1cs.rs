@@ -9,14 +9,12 @@ use {
         utils::sumcheck::{
             calculate_eq, eval_cubic_poly, multiply_transposed_by_eq_alpha, transpose_r1cs_matrices,
         },
-        FieldElement, PublicInputs, TranscriptSponge, WhirR1CSProof, WhirR1CSScheme, WhirZkConfig,
-        R1CS,
+        FieldElement, PublicInputs, TranscriptSponge, WhirR1CSProof, WhirR1CSScheme, R1CS,
     },
     tracing::instrument,
     whir::{
         algebra::linear_form::LinearForm,
         transcript::{Proof, VerifierMessage, VerifierState},
-        Commitment,
     },
 };
 
@@ -66,9 +64,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
         let ds = self.create_domain_separator().instance(&instance);
         let whir_proof = Proof {
             narg_string: proof.narg_string.clone(),
-            hints: proof.hints.clone(),
-            #[cfg(debug_assertions)]
-            pattern: proof.pattern.clone(),
+            hints:       proof.hints.clone(),
         };
         let mut arthur = VerifierState::<TranscriptSponge>::new(&ds, &whir_proof);
 
@@ -109,6 +105,7 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             r1cs,
         );
 
+        let num_witnesses = r1cs.num_witnesses();
         let blinding_eval = data_from_sumcheck_verifier.blinding_eval;
         let blinding_weights = expand_powers::<4>(&data_from_sumcheck_verifier.alpha);
         let domain_size = 1usize << self.m;
@@ -152,8 +149,20 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                     .map_err(|_| anyhow::anyhow!("Failed to read evals_2[2]"))?,
             ];
 
-            let mut weights_1 = build_prefix_covectors(self.m, alphas_1);
-            let weights_2 = build_prefix_covectors(self.m, alphas_2);
+            let mut weights_1 = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                0..self.w1_size,
+                alphas_1,
+            );
+            let weights_2 = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                self.w1_size..num_witnesses,
+                alphas_2,
+            );
 
             let public_1 = expected_public_input_eval(x, public_inputs);
             weights_1.insert(0, make_public_weight(x, public_inputs.len(), self.m));
@@ -177,14 +186,9 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                 .collect();
             weight_refs_1.push(&blinding_covector as &dyn LinearForm<FieldElement>);
 
-            verify_whir(
-                &self.whir_witness,
-                &mut arthur,
-                commitment_1,
-                &weight_refs_1,
-                &evaluations_1,
-                "WHIR verification failed for c1",
-            )?;
+            self.whir_witness
+                .verify(&mut arthur, commitment_1, &weight_refs_1, &evaluations_1)
+                .map_err(|_| anyhow::anyhow!("WHIR verification failed for c1"))?;
 
             let mut weight_refs_2: Vec<&dyn LinearForm<FieldElement>> = weights_2
                 .iter()
@@ -193,14 +197,9 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
             if let Some(ref cw) = challenge_weight {
                 weight_refs_2.push(cw as &dyn LinearForm<FieldElement>);
             }
-            verify_whir(
-                &self.whir_witness,
-                &mut arthur,
-                commitment_2,
-                &weight_refs_2,
-                &evaluations_2,
-                "WHIR verification failed for c2",
-            )?;
+            self.whir_witness
+                .verify(&mut arthur, commitment_2, &weight_refs_2, &evaluations_2)
+                .map_err(|_| anyhow::anyhow!("WHIR verification failed for c2"))?;
 
             (
                 evals_1[0] + evals_2[0],
@@ -220,7 +219,13 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                     .map_err(|_| anyhow::anyhow!("Failed to read evals[2]"))?,
             ];
 
-            let mut weights = build_prefix_covectors(self.m, alphas);
+            let mut weights = build_prefix_covectors(
+                self.m,
+                self.r1cs_hash,
+                &data_from_sumcheck_verifier.alpha,
+                0..num_witnesses,
+                alphas,
+            );
 
             let public_eval = expected_public_input_eval(x, public_inputs);
             weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
@@ -232,14 +237,9 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
                 .collect();
             weight_refs.push(&blinding_covector as &dyn LinearForm<FieldElement>);
 
-            verify_whir(
-                &self.whir_witness,
-                &mut arthur,
-                commitment_1,
-                &weight_refs,
-                &evaluations,
-                "WHIR verification failed",
-            )?;
+            self.whir_witness
+                .verify(&mut arthur, commitment_1, &weight_refs, &evaluations)
+                .map_err(|_| anyhow::anyhow!("WHIR verification failed"))?;
 
             (evals[0], evals[1], evals[2])
         };
@@ -257,54 +257,6 @@ impl WhirR1CSVerifier for WhirR1CSScheme {
         arthur
             .check_eof()
             .map_err(|_| anyhow::anyhow!("Proof contains unparsed trailing bytes"))
-    }
-}
-
-/// Run `whir_witness.verify`, translating WHIR's debug-only transcript pattern
-/// mismatch panic into a normal verification error.
-///
-/// In debug builds, WHIR's `VerifierState` asserts that every transcript
-/// interaction matches the prover-recorded `pattern`. When a forged proof
-/// diverges in the transcript before STIR query sampling, the verifier can
-/// sample query indices whose Merkle multiproof needs a different number of
-/// hints than recorded in `pattern`, triggering a debug-only `Transcript
-/// error:` panic before the Merkle root check. Converting that panic to an
-/// error ensures debug builds match release builds and never panic on invalid
-/// proofs.
-fn verify_whir(
-    whir_witness: &WhirZkConfig,
-    arthur: &mut VerifierState<'_, TranscriptSponge>,
-    commitment: Commitment<FieldElement>,
-    weight_refs: &[&dyn LinearForm<FieldElement>],
-    evaluations: &[FieldElement],
-    err_msg: &str,
-) -> Result<()> {
-    #[cfg(debug_assertions)]
-    {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            whir_witness.verify(arthur, commitment, weight_refs, evaluations)
-        })) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(anyhow::anyhow!("{err_msg}")),
-            Err(payload) => {
-                let is_transcript_mismatch = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .is_some_and(|msg| msg.contains("Transcript error:"));
-                if is_transcript_mismatch {
-                    Err(anyhow::anyhow!("{err_msg}"))
-                } else {
-                    std::panic::resume_unwind(payload);
-                }
-            }
-        }
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        whir_witness
-            .verify(arthur, commitment, weight_refs, evaluations)
-            .map_err(|_| anyhow::anyhow!("{err_msg}"))
     }
 }
 

@@ -9,7 +9,6 @@ use {
             OffsetCovector,
         },
         utils::{
-            pad_to_power_of_two,
             sumcheck::{
                 calculate_evaluations_over_boolean_hypercube_for_eq,
                 calculate_external_row_of_r1cs_matrices, calculate_witness_bounds, eval_cubic_poly,
@@ -17,12 +16,11 @@ use {
             },
             HALF,
         },
-        FieldElement, PrefixCovector, PublicInputs, TranscriptSponge, WhirR1CSProof,
-        WhirR1CSScheme, R1CS,
+        FieldElement, PublicInputs, TranscriptSponge, WhirR1CSProof, WhirR1CSScheme, R1CS,
     },
     tracing::instrument,
     whir::{
-        algebra::{dot, embedding::Identity, linear_form::LinearForm},
+        algebra::{embedding::Identity, linear_form::LinearForm},
         buffer::Buffer,
         transcript::{ProverState, VerifierMessage},
         CommittedWitness,
@@ -35,9 +33,8 @@ pub struct BlindingState {
 }
 
 pub struct WhirR1CSCommitment {
-    pub witness:    CommittedWitness<Identity<FieldElement>>,
-    pub polynomial: Vec<FieldElement>,
-    pub blinding:   Option<BlindingState>,
+    pub witness:  CommittedWitness<Identity<FieldElement>>,
+    pub blinding: Option<BlindingState>,
 }
 
 pub trait WhirR1CSProver {
@@ -90,11 +87,13 @@ impl WhirR1CSProver for WhirR1CSScheme {
         );
 
         let target_len = self.whir_witness.params().size;
+        ensure!(
+            witness_size <= target_len,
+            "R1CS witness length exceeds WHIR parameter size"
+        );
 
-        let mut padded_witness = pad_to_power_of_two(witness);
-        if padded_witness.len() < target_len {
-            padded_witness.resize(target_len, FieldElement::zero());
-        }
+        let mut padded_witness = witness;
+        padded_witness.resize(target_len, FieldElement::zero());
 
         let blinding = if is_w1 {
             let g = generate_blinding_univariates(self.m_0);
@@ -114,11 +113,10 @@ impl WhirR1CSProver for WhirR1CSScheme {
 
         let zk_witness = self
             .whir_witness
-            .commit(merlin, Buffer::from(padded_witness.clone()));
+            .commit(merlin, Buffer::from(padded_witness));
 
         Ok(WhirR1CSCommitment {
             witness: zk_witness,
-            polynomial: padded_witness,
             blinding,
         })
     }
@@ -145,7 +143,22 @@ impl WhirR1CSProver for WhirR1CSScheme {
             self.w1_size
         );
 
+        let num_witnesses = r1cs.num_witnesses();
+        ensure!(
+            full_witness.len() == num_witnesses,
+            "Unexpected full witness length: expected {}, got {}",
+            num_witnesses,
+            full_witness.len()
+        );
+
         let is_single = commitments.len() == 1;
+        if is_single {
+            ensure!(
+                num_witnesses == self.w1_size,
+                "Single commitment requires num_witnesses ({num_witnesses}) == w1_size ({})",
+                self.w1_size
+            );
+        }
 
         let blinding = commitments[0]
             .blinding
@@ -158,12 +171,10 @@ impl WhirR1CSProver for WhirR1CSScheme {
             &mut merlin,
             self.m_0,
             &blinding.polynomial,
-            &commitments[0].polynomial,
-            blinding.offset,
         );
-        drop(full_witness);
 
         let alphas = calculate_external_row_of_r1cs_matrices(&alpha, &r1cs);
+        drop(r1cs);
         let x: FieldElement = merlin.verifier_message();
 
         let blinding_offset = blinding.offset;
@@ -173,20 +184,19 @@ impl WhirR1CSProver for WhirR1CSScheme {
         if is_single {
             // Single commitment path
             let commitment = commitments.into_iter().next().unwrap();
-            let (mut weights, evals) =
-                create_weights_and_evaluations::<3>(self.m, &commitment.polynomial, alphas);
+            let evals = compute_alpha_evals(&full_witness, &alphas);
 
             // WHIR absorbs all linear forms and evaluations as a public message
             // before sampling its RLC challenge, so send evaluations as hints
             // rather than transcript-bound prover messages.
             merlin.prover_hints(&evals);
 
-            let public_weight = make_public_weight(x, public_inputs.len(), self.m);
-            let public_eval = compute_public_weight_evaluation(
-                &mut weights,
-                &commitment.polynomial,
-                public_weight,
-            );
+            let public_eval = compute_public_eval(x, public_inputs.len(), &full_witness);
+            drop(full_witness);
+
+            let mut weights =
+                build_prefix_covectors(self.m, self.r1cs_hash, &alpha, 0..num_witnesses, alphas);
+            weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
 
             let mut evaluations = Vec::with_capacity(5);
             evaluations.push(public_eval);
@@ -225,23 +235,27 @@ impl WhirR1CSProver for WhirR1CSScheme {
             let alphas_1: [Vec<FieldElement>; 3] = alphas_1.try_into().unwrap();
             let alphas_2: [Vec<FieldElement>; 3] = alphas_2.try_into().unwrap();
 
-            let evals_1 = compute_alpha_evals(&c1.polynomial, &alphas_1);
-            let evals_2 = compute_alpha_evals(&c2.polynomial, &alphas_2);
+            let (w1_witness, w2_witness) = full_witness.split_at(self.w1_size);
+            let evals_1 = compute_alpha_evals(w1_witness, &alphas_1);
+            let evals_2 = compute_alpha_evals(w2_witness, &alphas_2);
             merlin.prover_hints(&evals_1);
             merlin.prover_hints(&evals_2);
 
-            let public_1 = compute_public_eval(x, public_inputs.len(), &c1.polynomial);
+            let public_1 = compute_public_eval(x, public_inputs.len(), w1_witness);
 
             let challenge_eval = (!self.challenge_offsets.is_empty())
-                .then(|| compute_challenge_eval(x, &self.challenge_offsets, &c2.polynomial));
+                .then(|| compute_challenge_eval(x, &self.challenge_offsets, w2_witness));
+            drop(full_witness);
 
-            let WhirR1CSCommitment {
-                witness: w1,
-                polynomial: p1,
-                ..
-            } = c1;
+            let WhirR1CSCommitment { witness: w1, .. } = c1;
             {
-                let mut weights = build_prefix_covectors(self.m, alphas_1);
+                let mut weights = build_prefix_covectors(
+                    self.m,
+                    self.r1cs_hash,
+                    &alpha,
+                    0..self.w1_size,
+                    alphas_1,
+                );
                 weights.insert(0, make_public_weight(x, public_inputs.len(), self.m));
                 let mut evaluations = Vec::with_capacity(5);
                 evaluations.push(public_1);
@@ -261,11 +275,16 @@ impl WhirR1CSProver for WhirR1CSScheme {
                     .whir_witness
                     .prove(&mut merlin, w1, &weight_refs, &evaluations);
             }
-            drop(p1);
 
             let WhirR1CSCommitment { witness: w2, .. } = c2;
             {
-                let weights = build_prefix_covectors(self.m, alphas_2);
+                let weights = build_prefix_covectors(
+                    self.m,
+                    self.r1cs_hash,
+                    &alpha,
+                    self.w1_size..num_witnesses,
+                    alphas_2,
+                );
                 let mut evaluations: Vec<FieldElement> = evals_2;
 
                 let challenge_weight = challenge_eval
@@ -289,9 +308,7 @@ impl WhirR1CSProver for WhirR1CSScheme {
         let proof = merlin.proof();
         Ok(WhirR1CSProof {
             narg_string: proof.narg_string,
-            hints: proof.hints,
-            #[cfg(debug_assertions)]
-            pattern: proof.pattern,
+            hints:       proof.hints,
         })
     }
 }
@@ -394,8 +411,6 @@ pub fn run_zk_sumcheck_prover(
     merlin: &mut ProverState<TranscriptSponge>,
     m_0: usize,
     blinding_polynomial: &[[FieldElement; 4]],
-    w1_polynomial: &[FieldElement],
-    blinding_offset: usize,
 ) -> (Vec<FieldElement>, FieldElement) {
     let r: Vec<FieldElement> = merlin.verifier_message_vec(m_0);
     let ((mut a, mut b, mut c), mut eq) = rayon::join(
@@ -484,44 +499,12 @@ pub fn run_zk_sumcheck_prover(
     }
     drop((a, b, c, eq));
 
-    let weight_vec = expand_powers::<4>(alpha.as_slice());
-    let blinding_eval = dot(
-        &weight_vec,
-        &w1_polynomial[blinding_offset..blinding_offset + weight_vec.len()],
-    );
+    let blinding_eval: FieldElement = blinding_polynomial
+        .iter()
+        .zip(alpha.iter())
+        .map(|(&coeffs, &a)| eval_cubic_poly(coeffs, a))
+        .sum();
     merlin.prover_hint(&blinding_eval);
 
     (alpha, blinding_eval)
-}
-
-fn create_weights_and_evaluations<const N: usize>(
-    m: usize,
-    polynomial: &[FieldElement],
-    alphas: [Vec<FieldElement>; N],
-) -> (Vec<PrefixCovector>, Vec<FieldElement>) {
-    let domain_size = 1usize << m;
-
-    let mut weights = Vec::with_capacity(N);
-    let mut evals = Vec::with_capacity(N);
-
-    for mut w in alphas {
-        let base_len = w.len().next_power_of_two().max(2);
-        w.resize(base_len, FieldElement::zero());
-
-        evals.push(dot(&w, &polynomial[..base_len]));
-        weights.push(PrefixCovector::new(w, domain_size));
-    }
-
-    (weights, evals)
-}
-
-fn compute_public_weight_evaluation(
-    weights: &mut Vec<PrefixCovector>,
-    polynomial: &[FieldElement],
-    public_weights: PrefixCovector,
-) -> FieldElement {
-    let n = public_weights.vector().len();
-    let eval = dot(public_weights.vector(), &polynomial[..n]);
-    weights.insert(0, public_weights);
-    eval
 }
