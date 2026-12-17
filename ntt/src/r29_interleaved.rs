@@ -5,9 +5,9 @@
 //! before the first layer, and the last layer's butterfly reduces its outputs
 //! to canonical field elements (see `last_butterfly`).
 //!
-//! Only for an interleave factor `m = len / codeword_size` that is a power of
-//! two of at least 4 (see [`supported`]). Every butterfly then pairs whole
-//! `R29x4`s, since partners are a multiple of `m` elements apart, and the
+//! The interleave factor is the number of polynomials per column:
+//! `4 * (blocks.len() / codeword_size)`. Each column occupies a whole
+//! number of blocks, so every butterfly pairs whole blocks and the
 //! four lanes of an `R29x4` share its twiddle.
 //!
 //! [`ntt_nr_r29x4`] takes `R29x4`s that the caller converted while gathering
@@ -82,20 +82,6 @@ impl Twiddle for [u32; 9] {
     }
 }
 
-/// Whether [`ntt_nr_r29x4`] handles `len` values with this
-/// `codeword_size` and `num_groups`: both powers of two, at least one layer
-/// (`num_groups < codeword_size`, since the last layer leaves the output in
-/// canonical form), and an interleave factor `len / codeword_size` that is a
-/// power of two of at least 4.
-pub fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
-    codeword_size.is_power_of_two()
-        && num_groups.is_power_of_two()
-        && num_groups < codeword_size
-        && len % codeword_size == 0
-        && (len / codeword_size).is_power_of_two()
-        && len / codeword_size >= 4
-}
-
 /// [`crate::ark_interleaved::ntt_nr_ark`] on four field elements per
 /// [`R29x4`] block, returning canonical `Fr`s in the input allocation.
 ///
@@ -106,7 +92,9 @@ pub fn supported(len: usize, codeword_size: usize, num_groups: usize) -> bool {
 ///
 /// # Panics
 ///
-/// When the shape is not [`supported`].
+/// Both sizes must be powers of two with `num_groups < codeword_size`
+/// so the last layer runs. Each column must contain the same positive
+/// number of blocks.
 pub fn ntt_nr_r29x4(blocks: Vec<R29x4>, codeword_size: usize, num_groups: usize) -> Vec<Fr> {
     let twiddles = extend_roots_table(&TWIDDLES, codeword_size);
     ntt_nr_r29x4_with_roots(twiddles.roots(), blocks, codeword_size, num_groups)
@@ -120,25 +108,24 @@ fn ntt_nr_r29x4_with_roots(
     codeword_size: usize,
     num_groups: usize,
 ) -> Vec<Fr> {
+    assert!(codeword_size.is_power_of_two());
+    assert!(num_groups.is_power_of_two() && num_groups < codeword_size);
+    assert!(!blocks.is_empty() && blocks.len().is_multiple_of(codeword_size));
+
     let len = blocks.len() * 4;
-    assert!(
-        supported(len, codeword_size, num_groups),
-        "r29 NTT needs an interleave factor that is a power of two of at least 4: len {len}, \
-         codeword_size {codeword_size}, num_groups {num_groups}"
-    );
     // A boxed slice fixes the allocation size even if the input Vec had
     // spare capacity that wasn't a whole number of `Fr`s.
     let mut blocks = blocks.into_boxed_slice();
     interleaved_ntt_nr(roots, &mut blocks, codeword_size, num_groups);
 
-    // These unsafe calls are covered by the const checks in this module for
-    // alignment and size. and the endianness and montgomery representation check
-    // in lib.
+    // SAFETY: At least one layer runs, so the last butterfly writes four
+    // canonical elements to the front of every 8-aligned block.
     unsafe { close_gaps(blocks.as_mut_ptr().cast(), blocks.len()) };
     let capacity = blocks.len() * size_of::<R29x4>() / size_of::<Fr>();
     let ptr = Box::into_raw(blocks).cast::<Fr>();
     let mut values = unsafe { Vec::from_raw_parts(ptr, len, capacity) };
-    // TODO: shrink reallocates on FFI backend.
+    // WARNING: shrinking is done with the FFI backend it will NOT relocate inplace
+    // but realocate instead.
     values.shrink_to_fit();
     values
 }

@@ -456,9 +456,8 @@ pub(crate) mod tests {
     proptest! {
         #[test]
         fn r29_matches_ark(
-            // R29 needs an interleave that is a power of two of at least 4.
             (values, codeword_size, num_groups) in
-                interleaved_ntt((2_usize..=4).prop_map(|log| 1 << log)),
+                interleaved_ntt((1_usize..=4).prop_map(|blocks| 4 * blocks)),
         ) {
             let blocks = values.0.chunks_exact(4)
                 .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))

@@ -1,10 +1,7 @@
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::{
-        r29_interleaved,
-        r29_interleaved::{ntt_nr_r29x4, to_r29x4},
-    },
+    ntt::r29_interleaved::{ntt_nr_r29x4, to_r29x4},
     std::array,
     tracing::instrument,
     whir::{
@@ -75,11 +72,7 @@ impl ReedSolomon<Fr> for RSFr {
         // The single-buffer r29 encode on wasm with SIMD; arm64 uses its b64
         // kernel and every other target arkworks.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        if r29_interleaved::supported(
-            num_polynomials * codeword_length,
-            codeword_length,
-            num_cosets,
-        ) {
+        if num_polynomials.is_multiple_of(4) && coset_size > 1 {
             return interleaved_encode_r29(polynomials, codeword_length, num_cosets);
         }
 
@@ -105,27 +98,21 @@ impl ReedSolomon<Fr> for RSFr {
 ///
 /// # Panics
 ///
-/// When the shape is not [`supported`] or the polynomials exceed the coset
-/// size. `polynomials.len()` must be a power of two of at least 4.
+/// The polynomial count must be a positive multiple of four. The polynomials
+/// must fit in a coset and the transform must satisfy [`ntt_nr_r29x4`].
 pub fn interleaved_encode_r29(
     polynomials: Polynomials<'_, Fr>,
     codeword_length: usize,
     num_cosets: usize,
 ) -> Buffer<Fr> {
     let num_polynomials = polynomials.len();
-    let len = num_polynomials * codeword_length;
-    assert!(
-        r29_interleaved::supported(len, codeword_length, num_cosets),
-        "r29 encode needs a number of polynomials that is a power of two of at least 4: \
-         num_polynomials {num_polynomials}, codeword_length {codeword_length}, num_cosets \
-         {num_cosets}"
-    );
+    assert!(num_polynomials > 0 && num_polynomials.is_multiple_of(4));
     let coset_size = codeword_length / num_cosets;
     assert!(polynomials.polynomial_length() <= coset_size);
     // Each `R29x4` holds four polynomials of one column.
     let blocks_per_column = num_polynomials / 4;
 
-    let mut blocks = vec![to_r29x4([[0; 4]; 4]); len / 4];
+    let mut blocks = vec![to_r29x4([[0; 4]; 4]); blocks_per_column * codeword_length];
 
     let mut column_offset = 0;
     for segment in polynomials.segments() {
@@ -213,12 +200,11 @@ mod tests {
     proptest! {
         #[test]
         fn r29_matches_ark(
-            messages in collection::vec(fr(), 8 * 3),
-            masks in collection::vec(fr(), 8 * 2),
-            log_rows in 0_usize..=3,
+            messages in collection::vec(fr(), 12 * 3),
+            masks in collection::vec(fr(), 12 * 2),
+            rows_per_buffer in prop::sample::select(vec![1_usize, 2, 3, 4, 6, 12]),
             log_cosets in 0_usize..=2,
         ) {
-            let rows_per_buffer = 1 << log_rows;
             let num_cosets = 1 << log_cosets;
             let messages: Vec<Buffer<Fr>> = messages.chunks(rows_per_buffer * 3)
                 .map(Buffer::from)
@@ -228,7 +214,7 @@ mod tests {
             let mask_refs = [&mask];
             let segments = [
                 PolynomialSegment::from_rows(&message_refs, rows_per_buffer),
-                PolynomialSegment::from_rows(&mask_refs, 8),
+                PolynomialSegment::from_rows(&mask_refs, 12),
             ];
             let r29 = interleaved_encode_r29(
                 Polynomials::from_segments(&segments), 8 * num_cosets, num_cosets,
