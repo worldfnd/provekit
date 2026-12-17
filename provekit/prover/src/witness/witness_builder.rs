@@ -2,8 +2,8 @@ use {
     crate::witness::{digits::DigitalDecompositionWitnessesSolver, ram::SpiceWitnessesSolver},
     acir::native_types::WitnessMap,
     anyhow::{ensure, Result},
-    ark_ff::{BigInteger, PrimeField},
-    ark_std::Zero,
+    ark_ff::{BigInteger, PrimeField, UniformRand},
+    ark_std::{rand::thread_rng, Zero},
     provekit_common::{
         utils::noir_to_native,
         witness::{
@@ -104,6 +104,9 @@ impl WitnessBuilderSolver for WitnessBuilder {
             WitnessBuilder::Challenge(witness_idx) => {
                 let challenge: FieldElement = transcript.verifier_message();
                 witness[*witness_idx] = Some(challenge);
+            }
+            WitnessBuilder::Random(witness_idx, _) => {
+                witness[*witness_idx] = Some(FieldElement::rand(&mut thread_rng()));
             }
             WitnessBuilder::LogUpDenominator(
                 witness_idx,

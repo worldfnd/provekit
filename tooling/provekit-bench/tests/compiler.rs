@@ -1,5 +1,6 @@
 use {
     anyhow::Result,
+    ark_ff::{Field, Zero},
     nargo::{
         insert_all_files_for_workspace_into_file_manager,
         ops::{check_program, collect_errors, compile_program, report_errors},
@@ -9,7 +10,10 @@ use {
     nargo_toml::{resolve_workspace_from_toml, PackageSelection},
     noir_artifact_cli::fs::artifact::save_program_to_file,
     noirc_driver::{CompilationResult, CompileOptions},
-    provekit_common::{Format, NoirProofScheme, Prover, Verifier},
+    provekit_common::{
+        utils::sumcheck::calculate_external_row_of_r1cs_matrices, witness::WitnessBuilder,
+        FieldElement, Format, NoirProofScheme, Prover, Verifier,
+    },
     provekit_prover::Prove,
     provekit_r1cs_compiler::NoirProofSchemeBuilder,
     provekit_verifier::Verify,
@@ -59,9 +63,9 @@ fn compile_workspace_once(workspace_path: &Path) {
     }
 }
 
-fn test_compiler(test_case_path: impl AsRef<Path>) {
-    let test_case_path = test_case_path.as_ref();
-
+/// Compiles the Noir workspace at `test_case_path` once and loads its proof
+/// scheme.
+fn load_proof_scheme(test_case_path: &Path) -> NoirProofScheme {
     compile_workspace_once(test_case_path);
 
     let nargo_toml_path = test_case_path.join("Nargo.toml");
@@ -72,9 +76,14 @@ fn test_compiler(test_case_path: impl AsRef<Path>) {
     let package_name = nargo_toml.package.name;
 
     let circuit_path = test_case_path.join(format!("target/{package_name}.json"));
-    let witness_file_path = test_case_path.join("Prover.toml");
+    NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme")
+}
 
-    let schema = NoirProofScheme::from_file(&circuit_path).expect("Reading proof scheme");
+fn test_compiler(test_case_path: impl AsRef<Path>) {
+    let test_case_path = test_case_path.as_ref();
+
+    let schema = load_proof_scheme(test_case_path);
+    let witness_file_path = test_case_path.join("Prover.toml");
     let prover = Prover::from_noir_proof_scheme(schema.clone());
     let mut verifier = Verifier::from_noir_proof_scheme(schema.clone());
 
@@ -159,6 +168,83 @@ pub fn compile_workspace(workspace_path: impl AsRef<Path>) -> Result<Workspace> 
 #[test_case("../../noir-examples/noir-passport-monolithic/complete_age_check"; "complete_age_check")]
 fn case(path: &str) {
     test_compiler(path);
+}
+
+/// The `w_M(α)` openings of each witness commitment must depend on the
+/// `Random` mask witnesses through a full-rank matrix, so that they are
+/// uniform and reveal nothing about the witness.
+#[test_case("../../noir-examples/noir-r1cs-test-programs/acir_assert_zero", 3; "single commitment")]
+#[test_case("../../noir-examples/noir-r1cs-test-programs/simplest-read-only-memory", 6; "dual commitment")]
+fn opening_masks_have_full_rank(test_case_path: &str, num_openings: usize) {
+    let prover = Prover::from_noir_proof_scheme(load_proof_scheme(Path::new(test_case_path)));
+
+    let split = &prover.split_witness_builders;
+    let masks: Vec<usize> = [&split.w1_layers, &split.w2_layers]
+        .into_iter()
+        .flat_map(|layered| &layered.layers)
+        .flat_map(|layer| &layer.witness_builders)
+        .filter_map(|builder| match builder {
+            WitnessBuilder::Random(idx, _) => Some(*idx),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(masks.len(), num_openings);
+
+    // Fixed α with no coordinate in {0, 1}.
+    let alpha: Vec<FieldElement> = (0..prover.whir_for_witness.m_0)
+        .map(|i| FieldElement::from(7 * i as u64 + 3))
+        .collect();
+    let rows = calculate_external_row_of_r1cs_matrices(&alpha, &prover.r1cs);
+
+    // Row (commitment, M): change of that commitment's `w_M(α)` per unit
+    // change of each mask.
+    let masks = &masks;
+    let commitments: &[bool] = if prover.whir_for_witness.num_challenges > 0 {
+        &[true, false]
+    } else {
+        &[true]
+    };
+    let matrix: Vec<Vec<FieldElement>> = commitments
+        .iter()
+        .flat_map(|&in_w1| {
+            rows.iter().map(move |row| {
+                masks
+                    .iter()
+                    .map(|&j| {
+                        if (j < split.w1_size) == in_w1 {
+                            row[j]
+                        } else {
+                            FieldElement::zero()
+                        }
+                    })
+                    .collect()
+            })
+        })
+        .collect();
+    assert_eq!(rank(matrix), num_openings);
+}
+
+fn rank(mut matrix: Vec<Vec<FieldElement>>) -> usize {
+    let num_cols = matrix[0].len();
+    let mut rank = 0;
+    for col in 0..num_cols {
+        let Some(pivot) = (rank..matrix.len()).find(|&r| !matrix[r][col].is_zero()) else {
+            continue;
+        };
+        matrix.swap(rank, pivot);
+        let pivot_row = matrix[rank].clone();
+        let pivot_inv = pivot_row[col].inverse().expect("pivot is non-zero");
+        for (r, row) in matrix.iter_mut().enumerate() {
+            if r != rank {
+                let factor = row[col] * pivot_inv;
+                for (entry, pivot_entry) in row.iter_mut().zip(&pivot_row) {
+                    *entry -= factor * pivot_entry;
+                }
+            }
+        }
+        rank += 1;
+    }
+    rank
 }
 
 /// Verify that `prove_with_inputs` produces a valid proof for both explicit

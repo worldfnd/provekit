@@ -23,8 +23,8 @@ use {
     provekit_common::{
         utils::noir_to_native,
         witness::{
-            ConstantOrR1CSWitness, ConstantTerm, SumTerm, WitnessBuilder, BINOP_ATOMIC_BITS,
-            NUM_DIGITS,
+            ConstantOrR1CSWitness, ConstantTerm, SumTerm, WitnessBuilder, WitnessStage,
+            BINOP_ATOMIC_BITS, NUM_DIGITS,
         },
         FieldElement, NoirElement, R1CS,
     },
@@ -88,6 +88,11 @@ pub struct R1CSBreakdown {
     pub poseidon2_constraints: usize,
     /// Witnesses from Poseidon2 permutation
     pub poseidon2_witnesses:   usize,
+
+    /// Constraints masking the `w_M(α)` openings
+    pub opening_mask_constraints: usize,
+    /// Random witnesses masking the `w_M(α)` openings
+    pub opening_mask_witnesses:   usize,
 }
 
 /// Compiles an ACIR circuit into an [R1CS] instance, comprising of the A, B,
@@ -155,6 +160,21 @@ impl NoirToR1CSCompiler {
 
     /// Returns the R1CS and the witness map
     pub fn finalize(self) -> (R1CS, Vec<Option<NonZeroU32>>, Vec<WitnessBuilder>) {
+        debug_assert!(
+            {
+                let has_mask = |stage| {
+                    self.witness_builders
+                        .iter()
+                        .any(|b| matches!(b, WitnessBuilder::Random(_, s) if *s == stage))
+                };
+                let has_challenges = self
+                    .witness_builders
+                    .iter()
+                    .any(|b| matches!(b, WitnessBuilder::Challenge(_)));
+                has_mask(WitnessStage::W1) && has_mask(WitnessStage::W2) == has_challenges
+            },
+            "every witness commitment needs opening masks"
+        );
         // Convert witness map to vector
         let len = self
             .acir_to_r1cs_witness_map
@@ -266,6 +286,38 @@ impl NoirToR1CSCompiler {
                 sum,
             )]);
         sum
+    }
+
+    /// Masks the `w_A(α)`, `w_B(α)`, `w_C(α)` openings of each witness
+    /// commitment. They are uniform when every mask row `x` has
+    /// `eq(x, α) ≠ 0`, which fails with probability at most `2·m₀/|𝔽|`.
+    fn add_opening_masks(&mut self) {
+        self.add_opening_mask_gates(WitnessStage::W1);
+        let has_challenges = self
+            .witness_builders
+            .iter()
+            .any(|builder| matches!(builder, WitnessBuilder::Challenge(_)));
+        if has_challenges {
+            self.add_opening_mask_gates(WitnessStage::W2);
+        }
+    }
+
+    /// Adds random witnesses `R_A`, `R_B`, `R_C` in `stage` with the gates
+    /// `R_A · 1 = R_A`, `1 · R_B = R_B` and `R_C · 2 = 2 · R_C`. Their
+    /// contributions to the stage's openings have determinant
+    /// `eq(x_A, α) · eq(x_B, α) · eq(x_C, α)`.
+    fn add_opening_mask_gates(&mut self, stage: WitnessStage) {
+        let one = FieldElement::one();
+        let two = FieldElement::from(2u64);
+        let [r_a, r_b, r_c] = std::array::from_fn(|_| {
+            self.add_witness_builder(WitnessBuilder::Random(self.num_witnesses(), stage))
+        });
+        self.r1cs
+            .add_constraint(&[(one, r_a)], &[(one, self.witness_one())], &[(one, r_a)]);
+        self.r1cs
+            .add_constraint(&[(one, self.witness_one())], &[(one, r_b)], &[(one, r_b)]);
+        self.r1cs
+            .add_constraint(&[(one, r_c)], &[(two, self.witness_one())], &[(two, r_c)]);
     }
 
     /// Add an ACIR assert zero constraint.
@@ -756,6 +808,12 @@ impl NoirToR1CSCompiler {
         breakdown.range_base_width = add_range_checks(self, range_checks);
         breakdown.range_constraints = self.r1cs.num_constraints() - constraints_before_range;
         breakdown.range_witnesses = self.num_witnesses() - witnesses_before_range;
+
+        let constraints_before_masks = self.r1cs.num_constraints();
+        let witnesses_before_masks = self.num_witnesses();
+        self.add_opening_masks();
+        breakdown.opening_mask_constraints = self.r1cs.num_constraints() - constraints_before_masks;
+        breakdown.opening_mask_witnesses = self.num_witnesses() - witnesses_before_masks;
 
         Ok(breakdown)
     }
