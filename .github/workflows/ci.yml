@@ -19,8 +19,12 @@ concurrency:
 
 jobs:
   build_and_test:
-    name: Build & Test (all features)
-    runs-on: ubuntu-24.04-arm
+    name: Build & Test (all features) (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup rust toolchain, cache and bins
@@ -119,8 +123,12 @@ jobs:
         run: ./scripts/check-field-separation.sh
 
   goldilocks_standalone:
-    name: Goldilocks backend (standalone, no --all-features)
-    runs-on: ubuntu-24.04-arm
+    name: Goldilocks backend (standalone, no --all-features) (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup rust toolchain, cache and bins
@@ -134,8 +142,12 @@ jobs:
         run: cargo test --no-fail-fast --lib --tests --bins -p provekit-backend-goldilocks
 
   bn254_standalone:
-    name: BN254 backend (standalone, no --all-features)
-    runs-on: ubuntu-24.04-arm
+    name: BN254 backend (standalone, no --all-features) (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup rust toolchain, cache and bins
@@ -159,8 +171,12 @@ jobs:
           -p provekit-bench -p verifier-server -p passport-input-gen
 
   fixtures:
-    name: Cross-field fixtures (both backends)
-    runs-on: ubuntu-24.04-arm
+    name: Cross-field fixtures (both backends) (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup rust toolchain, cache and bins
