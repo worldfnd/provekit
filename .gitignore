@@ -65,3 +65,6 @@ noir-examples/noir-passport/merkle_age_check/benchmark-inputs/logs/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Claude / Codex artifact directory
+work/

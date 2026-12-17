@@ -192,7 +192,6 @@ pub fn simd_mul(
     (v[0], v[1])
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use {

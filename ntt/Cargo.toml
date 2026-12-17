@@ -18,8 +18,6 @@ bn254-multiplier-constants.workspace = true
 [dev-dependencies]
 divan.workspace = true
 ark-std.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest.workspace = true
 
 [lints]

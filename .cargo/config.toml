@@ -11,7 +11,7 @@ rustflags = ["-C", "target-feature=+simd128,+relaxed-simd"]
 
 [target.wasm32-unknown-unknown]
 rustflags = [
-    "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128,+relaxed-simd,-reference-types",
+    "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128,-reference-types",
     "-C", "link-arg=--shared-memory",
     "-C", "link-arg=--import-memory",
     "-C", "link-arg=--max-memory=4294967296",

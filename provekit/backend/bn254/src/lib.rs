@@ -27,7 +27,7 @@ pub use {
     compress::CompressedLayers,
     field::{Bn254Field, WhirConfig},
     frontend::{noir_to_native, NoirWitnessGenerator, PrintAbi},
-    ntt::RSFr,
+    ntt::{interleaved_encode_fr, interleaved_encode_r29, RSFr},
     prove::Prove,
     provekit_common::{ec_arith::ec_scalar_mul, ProvekitProof},
     scheme::{

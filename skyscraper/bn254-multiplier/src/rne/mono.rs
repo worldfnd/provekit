@@ -294,7 +294,6 @@ pub fn sqr(a: [u64; 4]) -> [u64; 4] {
     mul(a, a)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use {
