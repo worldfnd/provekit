@@ -1,7 +1,10 @@
 use {
     ark_bn254::Fr,
     ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::r29_interleaved::{ntt_nr_r29x4, supported, to_r29x4},
+    ntt::{
+        r29_interleaved,
+        r29_interleaved::{ntt_nr_r29x4, to_r29x4},
+    },
     std::array,
     tracing::instrument,
     whir::{
@@ -69,18 +72,10 @@ impl ReedSolomon<Fr> for RSFr {
         }
         let num_cosets = codeword_length / coset_size;
 
-        // The single-buffer r29 encode on targets with 128-bit integer SIMD
-        // other than arm64; arm64 uses its b64 kernel. Targets without SIMD use
-        // arkworks, since `std::simd` falls back to scalar code there.
-        #[cfg(any(
-            all(target_arch = "wasm32", target_feature = "simd128"),
-            all(
-                any(target_arch = "x86", target_arch = "x86_64"),
-                target_feature = "sse2"
-            ),
-            all(target_arch = "arm", target_feature = "neon"),
-        ))]
-        if supported(
+        // The single-buffer r29 encode on wasm with SIMD; arm64 uses its b64
+        // kernel and every other target arkworks.
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if r29_interleaved::supported(
             num_polynomials * codeword_length,
             codeword_length,
             num_cosets,
@@ -106,7 +101,7 @@ impl ReedSolomon<Fr> for RSFr {
 /// NTT and leaves the codeword in the same buffer.
 ///
 /// Built on every target; [`RSFr::interleaved_encode`] selects it only on
-/// targets with 128-bit integer SIMD other than arm64.
+/// wasm with SIMD.
 ///
 /// # Panics
 ///
@@ -120,7 +115,7 @@ pub fn interleaved_encode_r29(
     let num_polynomials = polynomials.len();
     let len = num_polynomials * codeword_length;
     assert!(
-        supported(len, codeword_length, num_cosets),
+        r29_interleaved::supported(len, codeword_length, num_cosets),
         "r29 encode needs a number of polynomials that is a power of two of at least 4: \
          num_polynomials {num_polynomials}, codeword_length {codeword_length}, num_cosets \
          {num_cosets}"
