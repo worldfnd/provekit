@@ -22,7 +22,8 @@ const TEST_CASES: &[(usize, usize)] = &[
     // (22, 3),
 ];
 
-// (`2^num_groups_log2`) a power of two of at least 4.
+// R29 packs four values per block, so cases with only one value per
+// column can't fill a block.
 const R29_CASES: &[(usize, usize)] = &[(16, 2), (18, 2), (20, 2)];
 
 fn make_values(codeword_log2: usize, num_groups_log2: usize) -> Vec<Fr> {

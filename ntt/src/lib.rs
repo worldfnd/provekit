@@ -3,6 +3,8 @@ pub mod ntt;
 use ark_bn254::Fr;
 pub use ntt::*;
 pub mod ark_interleaved;
+// b51 uses the RNE multiplier, which on wasm needs relaxed-simd.
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "relaxed-simd"))]
 pub mod b51_interleaved;
 #[cfg(target_arch = "aarch64")]
 pub mod b64_interleaved;

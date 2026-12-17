@@ -11,6 +11,8 @@ mod aarch64;
 pub mod rtz;
 
 pub mod r29;
+// RNE needs a fused multiply-add, which wasm only has with relaxed-simd.
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "relaxed-simd"))]
 pub mod rne;
 mod scalar;
 pub mod utils;
