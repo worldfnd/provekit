@@ -1,7 +1,7 @@
 use {
     crate::{
         subarray,
-        utils::{addv, carrying_mul_add, reduce_ct},
+        utils::{add, carrying_mul_add, reduce_ct},
     },
     bn254_multiplier_constants::{U64_I1, U64_I2, U64_I3, U64_MU0, U64_P},
 };
@@ -59,7 +59,7 @@ pub fn scalar_sqr(a: [u64; 4]) -> [u64; 4] {
     (s_r3[2], s_r3[3]) = carrying_mul_add(t[2], U64_I1[2], s_r3[2], 0);
     (s_r3[3], s_r3[4]) = carrying_mul_add(t[2], U64_I1[3], s_r3[3], 0);
 
-    let s = addv(addv(subarray!(t, 3, 5), s_r1), addv(s_r2, s_r3));
+    let s = add(add(subarray!(t, 3, 5), s_r1).0, add(s_r2, s_r3).0).0;
 
     let m = U64_MU0.wrapping_mul(s[0]);
     let mut mp = [0_u64; 5];
@@ -68,7 +68,7 @@ pub fn scalar_sqr(a: [u64; 4]) -> [u64; 4] {
     (mp[2], mp[3]) = carrying_mul_add(m, U64_P[2], mp[2], 0);
     (mp[3], mp[4]) = carrying_mul_add(m, U64_P[3], mp[3], 0);
 
-    reduce_ct(subarray!(addv(s, mp), 1, 4))
+    reduce_ct(subarray!(add(s, mp).0, 1, 4))
 }
 
 #[inline]
@@ -120,7 +120,7 @@ pub fn scalar_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     (s_r3[2], s_r3[3]) = carrying_mul_add(t[2], U64_I1[2], s_r3[2], 0);
     (s_r3[3], s_r3[4]) = carrying_mul_add(t[2], U64_I1[3], s_r3[3], 0);
 
-    let s = addv(addv(subarray!(t, 3, 5), s_r1), addv(s_r2, s_r3));
+    let s = add(add(subarray!(t, 3, 5), s_r1).0, add(s_r2, s_r3).0).0;
 
     let m = U64_MU0.wrapping_mul(s[0]);
     let mut mp = [0_u64; 5];
@@ -130,7 +130,7 @@ pub fn scalar_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     (mp[3], mp[4]) = carrying_mul_add(m, U64_P[3], mp[3], 0);
 
     // ---------------------------------------------------------------------------------------------
-    reduce_ct(subarray!(addv(s, mp), 1, 4))
+    reduce_ct(subarray!(add(s, mp).0, 1, 4))
 }
 
 #[cfg(not(target_arch = "wasm32"))] // Proptest not supported on WASI

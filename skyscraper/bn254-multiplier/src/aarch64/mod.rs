@@ -314,7 +314,7 @@ mod tests {
         crate::{
             scalar_mul,
             test_utils::{ark_ff_reference, safe_bn254_montgomery_input},
-            utils::{addv, reduce_ct, sub},
+            utils::{add, reduce_ct, sub},
         },
         ark_bn254::Fr,
         ark_ff::BigInt,
@@ -429,8 +429,8 @@ mod tests {
         )| {
             // Canonical inputs: reduce through ark, keeping the Montgomery limbs.
             let [even, odd, omega] = [even, odd, omega].map(|x| Fr::new(BigInt(x)).0 .0);
-            let even = if lift & 1 != 0 { addv(even, U64_P) } else { even };
-            let odd = if lift & 2 != 0 { addv(odd, U64_P) } else { odd };
+            let even = if lift & 1 != 0 { add(even, U64_P).0 } else { even };
+            let odd = if lift & 2 != 0 { add(odd, U64_P).0 } else { odd };
             check_butterfly(even, odd, omega);
         });
     }

@@ -36,16 +36,18 @@ macro_rules! subarray {
     };
 }
 
+/// `a + b` and the carry out.
 #[inline(always)]
-pub fn addv<const N: usize>(mut a: [u64; N], b: [u64; N]) -> [u64; N] {
-    let mut carry = 0u64;
+pub fn add<const N: usize>(a: [u64; N], b: [u64; N]) -> ([u64; N], bool) {
+    let mut sum = [0; N];
+    let mut carry = false;
     for i in 0..N {
-        let (sum1, overflow1) = a[i].overflowing_add(b[i]);
-        let (sum2, overflow2) = sum1.overflowing_add(carry);
-        a[i] = sum2;
-        carry = (overflow1 as u64) + (overflow2 as u64);
+        let (s, o1) = a[i].overflowing_add(b[i]);
+        let (s, o2) = s.overflowing_add(u64::from(carry));
+        sum[i] = s;
+        carry = o1 | o2;
     }
-    a
+    (sum, carry)
 }
 
 #[inline(always)]
