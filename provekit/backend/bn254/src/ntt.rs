@@ -112,7 +112,10 @@ pub fn interleaved_encode_r29(
     // Each `R29x4` holds four polynomials of one column.
     let blocks_per_column = num_polynomials / 4;
 
-    let mut blocks = vec![to_r29x4([[0; 4]; 4]); blocks_per_column * codeword_length];
+    // Only zero the first coset
+    let coset_len = coset_size * blocks_per_column;
+    let mut blocks = Vec::with_capacity(blocks_per_column * codeword_length);
+    blocks.resize(coset_len, to_r29x4([[0; 4]; 4]));
 
     let mut column_offset = 0;
     for segment in polynomials.segments() {
@@ -128,9 +131,8 @@ pub fn interleaved_encode_r29(
         }
         column_offset += row_width;
     }
-    let (first_coset, remaining_cosets) = blocks.split_at_mut(coset_size * blocks_per_column);
-    for coset in remaining_cosets.chunks_exact_mut(first_coset.len()) {
-        coset.copy_from_slice(first_coset);
+    for _ in 1..num_cosets {
+        blocks.extend_from_within(..coset_len);
     }
 
     Buffer::from(ntt_nr_r29x4(blocks, codeword_length, num_cosets))
