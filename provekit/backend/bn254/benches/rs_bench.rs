@@ -2,7 +2,8 @@ use {
     ark_bn254::Fr,
     ark_ff::UniformRand,
     divan::{black_box, Bencher},
-    provekit_backend_bn254::RSFr,
+    ntt::ark_interleaved::ntt_nr_ark,
+    provekit_backend_bn254::{interleaved_encode_fr, interleaved_encode_r29},
     whir::{
         algebra::ntt::{NttEngine, PolynomialSegment, Polynomials, ReedSolomon},
         buffer::{Buffer, BufferOps},
@@ -47,8 +48,15 @@ fn make_mask(num_messages: usize) -> Buffer<Fr> {
     )
 }
 
-#[divan::bench(args = TEST_CASES)]
-fn rs_fr(bencher: Bencher, case: &(usize, usize, usize)) {
+/// Times `encode` on the case's polynomials, given the codeword length and
+/// the number of cosets that [`RSFr`]'s `interleaved_encode` would pick.
+///
+/// [`RSFr`]: provekit_backend_bn254::RSFr
+fn bench_encode(
+    bencher: Bencher,
+    case: &(usize, usize, usize),
+    encode: fn(Polynomials<'_, Fr>, usize, usize) -> Buffer<Fr>,
+) {
     let (exp, expansion, coset_sz) = *case;
     let mask = make_mask(1 << coset_sz);
     bencher
@@ -61,11 +69,36 @@ fn rs_fr(bencher: Bencher, case: &(usize, usize, usize)) {
                 PolynomialSegment::from_rows(&vector_refs, 1),
                 PolynomialSegment::from_rows(&mask_refs, vector_refs.len()),
             ];
+            let polynomials = Polynomials::from_segments(&segments);
             let codeword_length = message_length * expansion;
-            black_box(
-                RSFr.interleaved_encode(Polynomials::from_segments(&segments), codeword_length),
-            )
+            let num_cosets = codeword_length / polynomials.polynomial_length().next_power_of_two();
+            black_box(encode(polynomials, codeword_length, num_cosets))
         });
+}
+
+#[divan::bench(args = TEST_CASES)]
+fn ark(bencher: Bencher, case: &(usize, usize, usize)) {
+    bench_encode(bencher, case, |polynomials, codeword_length, num_cosets| {
+        interleaved_encode_fr(polynomials, codeword_length, num_cosets, ntt_nr_ark)
+    });
+}
+
+#[cfg(target_arch = "aarch64")]
+#[divan::bench(args = TEST_CASES)]
+fn b64(bencher: Bencher, case: &(usize, usize, usize)) {
+    bench_encode(bencher, case, |polynomials, codeword_length, num_cosets| {
+        interleaved_encode_fr(
+            polynomials,
+            codeword_length,
+            num_cosets,
+            ntt::b64_interleaved::ntt_nr_b64,
+        )
+    });
+}
+
+#[divan::bench(args = TEST_CASES)]
+fn r29(bencher: Bencher, case: &(usize, usize, usize)) {
+    bench_encode(bencher, case, interleaved_encode_r29);
 }
 
 #[divan::bench(args = TEST_CASES)]
