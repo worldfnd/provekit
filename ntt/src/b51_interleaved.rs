@@ -19,6 +19,8 @@ define_ntt!(
 
 pub fn ntt_nr_b51(values: &mut [Fr], codeword_size: usize, num_groups: usize) {
     let new_root = extend_roots_table(&ENGINE, codeword_size);
+    // SAFETY: const checks in lib on layout, representation, and alignment ensures
+    // this conversion is safe.
     let (roots, raw) = unsafe {
         (
             &*(core::ptr::from_ref(new_root.roots()) as *const [[u64; 4]]),
@@ -77,7 +79,7 @@ mod tests {
             let mut ark_out = values.0;
             ntt_nr_ark(&mut ark_out, codeword_size, num_groups);
 
-            prop_assert!(b51_out == ark_out);
+            prop_assert_eq!(b51_out, ark_out);
         }
     }
 }

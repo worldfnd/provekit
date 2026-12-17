@@ -132,7 +132,7 @@ fn ntt_nr_r29x4_with_roots(
     interleaved_ntt_nr(roots, &mut blocks, codeword_size, num_groups);
 
     // These unsafe calls are covered by the const checks in this module for
-    // alignment and size. and the endianess and montgomery representation check
+    // alignment and size. and the endianness and montgomery representation check
     // in lib.
     unsafe { close_gaps(blocks.as_mut_ptr().cast(), blocks.len()) };
     let capacity = blocks.len() * size_of::<R29x4>() / size_of::<Fr>();

@@ -51,14 +51,11 @@ impl Twiddle for Fr {
 /// NTTEngine allows for reusing twiddle factors between computations
 pub struct NTTEngine<W>(Vec<W>);
 
-impl<W> NTTEngine<W> {
+impl<W: Twiddle> NTTEngine<W> {
     /// Initialize an NTT Engine
     ///
     /// Note: new will initialize half a L1 cache size worth of twiddle factors
-    pub fn new() -> Self
-    where
-        W: Twiddle,
-    {
+    pub fn new() -> Self {
         let init = init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), None);
         NTTEngine(init)
     }
@@ -67,10 +64,7 @@ impl<W> NTTEngine<W> {
     ///
     /// Note: with_order will initialise at least half a L1 cache size worth of
     /// twiddle factors.
-    pub fn with_order(order: usize) -> Self
-    where
-        W: Twiddle,
-    {
+    pub fn with_order(order: usize) -> Self {
         let init =
             init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), Some(order / 2));
         let mut engine = NTTEngine(init);
@@ -86,10 +80,7 @@ impl<W> NTTEngine<W> {
     ///
     /// The new roots are computed in parallel based on the old roots thus
     /// ensure a large enough initial root table for proper parallelization.
-    fn extend_roots_table(&mut self, order: usize)
-    where
-        W: Twiddle,
-    {
+    fn extend_roots_table(&mut self, order: usize) {
         assert!(order.is_power_of_two());
         let table = &mut self.0;
 
