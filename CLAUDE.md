@@ -135,7 +135,7 @@ cargo doc --workspace --all-features --no-deps --document-private-items  # with 
 cd recursive-verifier && go build ./... && go test -v -cover ./...
 ```
 
-Toolchain: Rust nightly (nightly-2026-03-04), edition 2021, rust-version 1.85. Go 1.24.
+Toolchain: Rust nightly (nightly-2026-03-04), edition 2021, rust-version 1.89. Go 1.24.
 
 CI runs on `ubuntu-24.04-arm`. End-to-end tests run on self-hosted ARM64 (`provekit-build`).
 
