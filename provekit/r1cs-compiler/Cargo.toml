@@ -9,6 +9,9 @@ license.workspace = true
 homepage.workspace = true
 repository.workspace = true
 
+[features]
+unmasked-r1cs = []
+
 [dependencies]
 # Workspace crates
 provekit-common.workspace = true

@@ -32,7 +32,8 @@ toml.workspace = true
 
 [dev-dependencies]
 ark-ff.workspace = true
-provekit-prover = { workspace = true, features = ["dishonest-prover"] }
+provekit-prover = { workspace = true, features = ["dishonest-prover", "unmasked-r1cs"] }
+provekit-r1cs-compiler = { workspace = true, features = ["unmasked-r1cs"] }
 whir.workspace = true
 
 [lints]
