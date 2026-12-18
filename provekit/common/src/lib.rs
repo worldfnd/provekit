@@ -28,8 +28,8 @@ pub use {
     r1cs::R1CS,
     verifier::Verifier,
     whir_r1cs::{
-        whir_zk_params, WhirConfig, WhirDomainSeparator, WhirProof, WhirProverState, WhirR1CSProof,
-        WhirR1CSScheme, WhirZkConfig,
+        WhirConfig, WhirDomainSeparator, WhirProof, WhirProverState, WhirR1CSProof, WhirR1CSScheme,
+        WhirZkConfig,
     },
     witness::PublicInputs,
 };

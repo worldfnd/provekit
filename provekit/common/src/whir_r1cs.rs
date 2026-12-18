@@ -3,8 +3,7 @@ use {
         utils::{next_power_of_two, serde_hex},
         FieldElement, R1CS,
     },
-    anyhow::{ensure, Context as _, Result},
-    ark_ff::FftField,
+    anyhow::{ensure, Context as _},
     serde::{Deserialize, Deserializer, Serialize},
     std::collections::HashSet,
     whir::{
@@ -17,9 +16,8 @@ pub type WhirConfig = ProtocolConfig<Identity<FieldElement>>;
 pub type WhirZkConfig = ProtocolConfig<Identity<FieldElement>>;
 
 const MIN_WHIR_NUM_VARIABLES: usize = 14;
-const WHIR_RATE: u32 = 2;
-/// Largest witness polynomial whose codeword fits the field's NTT order.
-const MAX_WHIR_NUM_VARIABLES: usize = (FieldElement::TWO_ADICITY - WHIR_RATE) as usize;
+/// Largest size whose rate-2 codeword fits BN254's NTT order (2^28).
+const MAX_WHIR_NUM_VARIABLES: usize = 26;
 
 /// Type alias for the whir domain separator used in provekit's outer protocol.
 pub type WhirDomainSeparator = transcript::DomainSeparator<'static, ()>;
@@ -44,32 +42,25 @@ pub struct WhirR1CSScheme {
     pub r1cs_hash:         [u8; 32],
 }
 
-/// The WHIR parameters provekit uses for a witness polynomial of `size`.
-pub fn whir_zk_params(size: usize) -> Params {
-    Params {
-        mode: Mode::ZeroKnowledge,
-        regime: DecodingRegime::Johnson,
-        bits: 128,
-        pow: 0,
-        hash: whir::hash::SHA2,
-        size,
-        rate: WHIR_RATE,
-        folds: [3, 3],
-        schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
-    }
-}
-
-/// Only accept the WHIR configuration provekit itself produces.
 fn deserialize_whir_witness<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<WhirZkConfig, D::Error> {
+) -> Result<WhirZkConfig, D::Error> {
     crate::register_ntt();
     let params = ProtocolSpec::<Identity<FieldElement>>::deserialize(deserializer)?.params;
-    let num_variables = params.size.trailing_zeros() as usize;
-    if params != whir_zk_params(params.size)
-        || !params.size.is_power_of_two()
-        || !(MIN_WHIR_NUM_VARIABLES..=MAX_WHIR_NUM_VARIABLES).contains(&num_variables)
-    {
+    // Only accept the configuration `new_whir_zk_config_for_size` produces.
+    let expected = Params {
+        mode:     Mode::ZeroKnowledge,
+        regime:   DecodingRegime::Johnson,
+        bits:     128,
+        pow:      0,
+        hash:     whir::hash::SHA2,
+        size:     params.size,
+        rate:     2,
+        folds:    [3, 3],
+        schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
+    };
+    let sizes = 1 << MIN_WHIR_NUM_VARIABLES..=1 << MAX_WHIR_NUM_VARIABLES;
+    if params != expected || !params.size.is_power_of_two() || !sizes.contains(&params.size) {
         return Err(serde::de::Error::custom("unsupported WHIR configuration"));
     }
     WhirZkConfig::derive(params).map_err(serde::de::Error::custom)
@@ -83,7 +74,7 @@ impl WhirR1CSScheme {
 
     /// Check that this scheme is the one `new_for_r1cs` derives for `r1cs`.
     /// Run on every artifact loaded through `file::read` / `file::deserialize`.
-    pub fn validate(&self, r1cs: &R1CS) -> Result<()> {
+    pub fn validate(&self, r1cs: &R1CS) -> anyhow::Result<()> {
         let (a, b, c) = (&r1cs.a, &r1cs.b, &r1cs.c);
         ensure!(
             [b, c]
