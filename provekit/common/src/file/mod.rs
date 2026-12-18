@@ -11,7 +11,7 @@ use {
         json::{read_json, write_json},
     },
     crate::{NoirProof, NoirProofScheme, Prover, Verifier},
-    anyhow::{ensure, Context as _, Result},
+    anyhow::Result,
     serde::{Deserialize, Serialize},
     std::{ffi::OsStr, path::Path},
     tracing::instrument,
@@ -39,11 +39,7 @@ impl FileFormat for NoirProofScheme {
     const COMPRESSION: Compression = Compression::Zstd;
 
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.program.functions.len() == 1,
-            "Program must have one entry point"
-        );
-        self.whir_for_witness.validate(&self.r1cs)
+        Self::validate(self)
     }
 }
 
@@ -54,11 +50,7 @@ impl FileFormat for Prover {
     const COMPRESSION: Compression = Compression::Xz;
 
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.program.functions.len() == 1,
-            "Program must have one entry point"
-        );
-        self.whir_for_witness.validate(&self.r1cs)
+        Self::validate(self)
     }
 }
 
@@ -69,10 +61,7 @@ impl FileFormat for Verifier {
     const COMPRESSION: Compression = Compression::Zstd;
 
     fn validate(&self) -> Result<()> {
-        self.whir_for_witness
-            .as_ref()
-            .context("Verifier is missing WHIR scheme")?
-            .validate(&self.r1cs)
+        Self::validate(self)
     }
 }
 

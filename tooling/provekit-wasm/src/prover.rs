@@ -29,13 +29,17 @@ impl Prover {
         let inner = if is_binary {
             parse_binary_prover(prover_data)?
         } else {
-            serde_json::from_slice(prover_data).map_err(|err| {
+            let prover: ProverCore = serde_json::from_slice(prover_data).map_err(|err| {
                 JsError::new(&format!(
                     "Failed to parse prover JSON: {err}. Data length: {}, first bytes: {:02X?}",
                     prover_data.len(),
                     &prover_data[..prover_data.len().min(20)]
                 ))
-            })?
+            })?;
+            prover
+                .validate()
+                .map_err(|err| JsError::new(&format!("Invalid prover data: {err:#}")))?;
+            prover
         };
         Ok(Self { inner: Some(inner) })
     }

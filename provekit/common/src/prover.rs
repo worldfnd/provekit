@@ -6,6 +6,7 @@ use {
         NoirElement, R1CS,
     },
     acir::circuit::Program,
+    anyhow::{ensure, Result},
     serde::{Deserialize, Serialize},
 };
 
@@ -41,5 +42,13 @@ impl Prover {
     #[must_use]
     pub const fn size(&self) -> (usize, usize) {
         (self.r1cs.num_constraints(), self.r1cs.num_witnesses())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.program.functions.len() == 1,
+            "Program must have one entry point"
+        );
+        self.whir_for_witness.validate(&self.r1cs)
     }
 }

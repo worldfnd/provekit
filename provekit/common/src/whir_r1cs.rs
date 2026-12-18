@@ -51,7 +51,8 @@ impl WhirR1CSScheme {
     }
 
     /// Check that this scheme is the one `new_for_r1cs` derives for `r1cs`.
-    /// Run on every artifact loaded through `file::read` / `file::deserialize`.
+    /// Run on every artifact loaded through `file::read`, `file::deserialize`,
+    /// or the WASM bindings.
     pub fn validate(&self, r1cs: &R1CS) -> anyhow::Result<()> {
         let (a, b, c) = (&r1cs.a, &r1cs.b, &r1cs.c);
         ensure!(
@@ -68,6 +69,11 @@ impl WhirR1CSScheme {
             .checked_sub(self.w1_size)
             .context("w1_size exceeds R1CS witness count")?;
         ensure!(
+            r1cs.num_public_inputs < self.w1_size
+                && self.has_public_inputs == (r1cs.num_public_inputs > 0),
+            "Invalid WHIR public input configuration"
+        );
+        ensure!(
             self.num_challenges == self.challenge_offsets.len()
                 && self.challenge_offsets.iter().all(|&o| o < w2_size),
             "Invalid WHIR challenge offsets"
@@ -78,9 +84,17 @@ impl WhirR1CSScheme {
         let mut m = next_power_of_two(self.w1_size)
             .max(next_power_of_two(w2_size))
             .max(14);
-        if (1u64 << m) - (self.w1_size as u64) < 4 * m_0 as u64 {
+        let padded_size = u32::try_from(m)
+            .ok()
+            .and_then(|shift| 1usize.checked_shl(shift))
+            .context("R1CS witness count exceeds supported WHIR size")?;
+        if padded_size - self.w1_size < 4 * m_0 {
             m += 1;
         }
+        let expected_size = u32::try_from(m)
+            .ok()
+            .and_then(|shift| 1usize.checked_shl(shift))
+            .context("R1CS witness count exceeds supported WHIR size")?;
         let params = self.whir_witness.params();
         let expected = Params {
             mode:     Mode::ZeroKnowledge,
@@ -88,14 +102,13 @@ impl WhirR1CSScheme {
             bits:     128,
             pow:      0,
             hash:     whir::hash::SHA2,
-            size:     params.size,
+            size:     expected_size,
             rate:     2,
             folds:    [3, 3],
             schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
         };
         ensure!(
             (self.m, self.m_0, self.a_num_terms) == (m, m_0, next_power_of_two(a.num_entries()))
-                && params.size.trailing_zeros() as usize == m
                 && *params == expected,
             "WHIR scheme does not match R1CS"
         );
