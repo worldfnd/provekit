@@ -98,6 +98,7 @@ pub fn read_bin<T: for<'a> Deserialize<'a>>(
     path: &Path,
     format: [u8; 8],
     (major, minor): (u16, u16),
+    max_size: u64,
 ) -> Result<T> {
     let mut file = BufReader::new(File::open(path).context("while opening input file")?);
 
@@ -119,7 +120,7 @@ pub fn read_bin<T: for<'a> Deserialize<'a>>(
         "Incompatible format minor version"
     );
 
-    let uncompressed = decompress_stream(&mut file)?;
+    let uncompressed = decompress_stream(&mut file, max_size)?;
 
     postcard::from_bytes(&uncompressed).context("while decoding from postcard")
 }
@@ -151,6 +152,7 @@ pub fn deserialize_from_bytes<T: for<'a> Deserialize<'a>>(
     data: &[u8],
     format: [u8; 8],
     (major, minor): (u16, u16),
+    max_size: u64,
 ) -> Result<T> {
     ensure!(
         data.len() > HEADER_SIZE,
@@ -175,31 +177,36 @@ pub fn deserialize_from_bytes<T: for<'a> Deserialize<'a>>(
     ensure!(file_minor >= minor, "Incompatible format minor version");
 
     let compressed = &data[HEADER_SIZE..];
-    let decompressed = decompress_bytes(compressed)?;
+    let decompressed = decompress_bytes(compressed, max_size)?;
 
     postcard::from_bytes(&decompressed).context("while decoding from postcard")
 }
 
+/// Read `reader` to its end, failing if it yields more than `max_size` bytes.
+fn read_bounded(reader: impl Read, max_size: u64) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    reader
+        .take(max_size.saturating_add(1))
+        .read_to_end(&mut out)?;
+    ensure!(
+        out.len() as u64 <= max_size,
+        "Decompressed data exceeds the {max_size} byte limit"
+    );
+    Ok(out)
+}
+
 /// Auto-detect compression format from magic bytes and decompress a byte
 /// slice.
-fn decompress_bytes(data: &[u8]) -> Result<Vec<u8>> {
+fn decompress_bytes(data: &[u8], max_size: u64) -> Result<Vec<u8>> {
     ensure!(data.len() >= 6, "Compressed data too small");
 
     if data[..4] == ZSTD_MAGIC {
-        let mut out = Vec::new();
-        let mut decoder = zstd::Decoder::new(std::io::Cursor::new(data))
+        let decoder = zstd::Decoder::new(std::io::Cursor::new(data))
             .context("while initializing zstd decoder")?;
-        decoder
-            .read_to_end(&mut out)
-            .context("while decompressing zstd data")?;
-        Ok(out)
+        read_bounded(decoder, max_size).context("while decompressing zstd data")
     } else if data[..6] == XZ_MAGIC {
-        let mut out = Vec::new();
-        let mut decoder = xz2::read::XzDecoder::new(std::io::Cursor::new(data));
-        decoder
-            .read_to_end(&mut out)
-            .context("while decompressing XZ data")?;
-        Ok(out)
+        let decoder = xz2::read::XzDecoder::new(std::io::Cursor::new(data));
+        read_bounded(decoder, max_size).context("while decompressing XZ data")
     } else {
         anyhow::bail!(
             "Unknown compression format (first bytes: {:02X?})",
@@ -210,7 +217,7 @@ fn decompress_bytes(data: &[u8]) -> Result<Vec<u8>> {
 
 /// Peek at the first bytes to detect compression format, then
 /// stream-decompress.
-fn decompress_stream(reader: &mut BufReader<File>) -> Result<Vec<u8>> {
+fn decompress_stream(reader: &mut BufReader<File>, max_size: u64) -> Result<Vec<u8>> {
     use std::io::BufRead;
 
     let buf = reader
@@ -224,23 +231,16 @@ fn decompress_stream(reader: &mut BufReader<File>) -> Result<Vec<u8>> {
     let is_zstd = buf[..4] == ZSTD_MAGIC;
     let is_xz = buf[..6] == XZ_MAGIC;
 
-    let mut out = Vec::new();
     if is_zstd {
-        let mut decoder = zstd::Decoder::new(reader).context("while initializing zstd decoder")?;
-        decoder
-            .read_to_end(&mut out)
-            .context("while decompressing zstd data")?;
+        let decoder = zstd::Decoder::new(reader).context("while initializing zstd decoder")?;
+        read_bounded(decoder, max_size).context("while decompressing zstd data")
     } else if is_xz {
-        let mut decoder = xz2::read::XzDecoder::new(reader);
-        decoder
-            .read_to_end(&mut out)
-            .context("while decompressing XZ data")?;
+        let decoder = xz2::read::XzDecoder::new(reader);
+        read_bounded(decoder, max_size).context("while decompressing XZ data")
     } else {
         anyhow::bail!(
             "Unknown compression format (first bytes: {:02X?})",
             &buf[..buf.len().min(6)]
         );
     }
-
-    Ok(out)
 }
