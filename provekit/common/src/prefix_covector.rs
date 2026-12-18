@@ -49,7 +49,10 @@ impl PrefixCovector {
     /// `domain_size >= vector.len()`.
     #[must_use]
     pub fn new(vector: Vec<FieldElement>, domain_size: usize) -> Self {
-        debug_assert!(domain_size.is_power_of_two());
+        assert!(
+            domain_size.is_power_of_two(),
+            "PrefixCovector: domain_size must be a power of two"
+        );
         assert!(
             domain_size >= vector.len(),
             "PrefixCovector: domain_size ({domain_size}) must be >= vector.len() ({})",
@@ -142,9 +145,15 @@ pub struct OffsetCovector {
 impl OffsetCovector {
     #[must_use]
     pub fn new(weights: Vec<FieldElement>, offset: usize, domain_size: usize) -> Self {
-        debug_assert!(domain_size.is_power_of_two());
         assert!(
-            offset + weights.len() <= domain_size,
+            domain_size.is_power_of_two(),
+            "OffsetCovector: domain_size must be a power of two"
+        );
+        let end = offset
+            .checked_add(weights.len())
+            .expect("OffsetCovector: offset overflow");
+        assert!(
+            end <= domain_size,
             "OffsetCovector: offset ({offset}) + weights.len() ({}) exceeds domain_size \
              ({domain_size})",
             weights.len()

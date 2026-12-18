@@ -1,5 +1,6 @@
 use {
     crate::{FieldElement, InternedFieldElement, Interner},
+    anyhow::{ensure, Result as AnyhowResult},
     ark_std::Zero,
     rayon::{
         iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
@@ -108,38 +109,72 @@ fn encode_col_deltas(
 }
 
 /// Convert delta-encoded column indices back to absolute indices per row.
-fn decode_col_deltas(deltas: &[u32], new_row_indices: &[u32], total_entries: usize) -> Vec<u32> {
-    let mut col_indices = Vec::with_capacity(deltas.len());
-    let num_rows = new_row_indices.len();
-
-    let mut delta_idx = 0;
+fn decode_col_deltas_checked(
+    deltas: &[u32],
+    new_row_indices: &[u32],
+    num_rows: usize,
+    num_cols: usize,
+    total_entries: usize,
+) -> Result<Vec<u32>, &'static str> {
+    if u32::try_from(num_rows).is_err()
+        || u32::try_from(num_cols).is_err()
+        || u32::try_from(total_entries).is_err()
+        || new_row_indices.len() != num_rows
+        || deltas.len() != total_entries
+    {
+        return Err("invalid sparse matrix dimensions or lengths");
+    }
+    if num_rows == 0 {
+        return if total_entries == 0 {
+            Ok(Vec::new())
+        } else {
+            Err("zero-row sparse matrix cannot contain entries")
+        };
+    }
+    if new_row_indices[0] != 0 {
+        return Err("sparse matrix first row index must be 0");
+    }
+    // Row ranges tile `0..total_entries`, so each row's deltas are
+    // `deltas[start..end]`.
+    let mut col_indices = Vec::with_capacity(total_entries);
     for row in 0..num_rows {
         let start = new_row_indices[row] as usize;
         let end = new_row_indices
             .get(row + 1)
             .map_or(total_entries, |&v| v as usize);
-
-        let row_len = end - start;
-        if row_len == 0 {
-            continue;
+        if start > end || end > total_entries {
+            return Err("invalid sparse matrix row range");
         }
-
-        // First column is absolute
-        let first_col = deltas[delta_idx];
+        let mut row_deltas = deltas[start..end].iter();
+        let Some(&first_col) = row_deltas.next() else {
+            continue;
+        };
+        if (first_col as usize) >= num_cols {
+            return Err("sparse matrix column out of bounds");
+        }
         col_indices.push(first_col);
-        delta_idx += 1;
-
-        // Subsequent columns are cumulative deltas
         let mut prev_col = first_col;
-        for _ in 1..row_len {
-            let col = prev_col + deltas[delta_idx];
-            col_indices.push(col);
-            prev_col = col;
-            delta_idx += 1;
+        for &delta in row_deltas {
+            prev_col = prev_col
+                .checked_add(delta)
+                .filter(|&c| delta > 0 && (c as usize) < num_cols)
+                .ok_or("invalid or out-of-bounds column delta")?;
+            col_indices.push(prev_col);
         }
     }
+    Ok(col_indices)
+}
 
-    col_indices
+#[cfg(test)]
+fn decode_col_deltas(deltas: &[u32], new_row_indices: &[u32], total_entries: usize) -> Vec<u32> {
+    decode_col_deltas_checked(
+        deltas,
+        new_row_indices,
+        new_row_indices.len(),
+        u32::MAX as usize,
+        total_entries,
+    )
+    .expect("valid delta encoding")
 }
 
 impl Serialize for SparseMatrix {
@@ -204,7 +239,14 @@ impl<'de> Deserialize<'de> for SparseMatrix {
                     .next_element()?
                     .ok_or_else(|| serde::de::Error::invalid_length(4, &self))?;
 
-                let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
+                let col_indices = decode_col_deltas_checked(
+                    &col_deltas,
+                    &new_row_indices,
+                    num_rows,
+                    num_cols,
+                    values.len(),
+                )
+                .map_err(serde::de::Error::custom)?;
 
                 Ok(SparseMatrix {
                     num_rows,
@@ -270,7 +312,14 @@ impl<'de> Deserialize<'de> for SparseMatrix {
                     col_deltas.ok_or_else(|| serde::de::Error::missing_field("col_deltas"))?;
                 let values = values.ok_or_else(|| serde::de::Error::missing_field("values"))?;
 
-                let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
+                let col_indices = decode_col_deltas_checked(
+                    &col_deltas,
+                    &new_row_indices,
+                    num_rows,
+                    num_cols,
+                    values.len(),
+                )
+                .map_err(serde::de::Error::custom)?;
 
                 Ok(SparseMatrix {
                     num_rows,
@@ -320,6 +369,16 @@ impl SparseMatrix {
 
     pub fn num_entries(&self) -> usize {
         self.values.len()
+    }
+
+    /// Check that every value references an element of `interner`. CSR
+    /// structure is already checked when the matrix is deserialized.
+    pub fn validate(&self, interner: &Interner) -> AnyhowResult<()> {
+        ensure!(
+            self.values.iter().all(|&v| interner.get(v).is_some()),
+            "sparse matrix references out-of-bounds interned element"
+        );
+        Ok(())
     }
 
     pub fn delta_encoding_stats(&self) -> DeltaEncodingStats {
