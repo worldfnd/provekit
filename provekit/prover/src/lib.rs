@@ -24,6 +24,11 @@ mod r1cs;
 mod whir_r1cs;
 mod witness;
 
+#[cfg(not(feature = "unmasked-r1cs"))]
+use crate::whir_r1cs::WhirR1CSProver;
+// Proving an arbitrary R1CS is zero-knowledge only if it carries the opening
+// masks that the Noir compiler adds, so this interface is opt-in.
+#[cfg(feature = "unmasked-r1cs")]
 pub use crate::whir_r1cs::{BlindingState, WhirR1CSCommitment, WhirR1CSProver};
 
 pub trait Prove {
