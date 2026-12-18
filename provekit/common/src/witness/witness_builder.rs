@@ -348,6 +348,12 @@ impl WitnessBuilder {
         // Step 3: Create witness index remapper
         let remapper = WitnessIndexRemapper::new(&w1_builders, &w2_builders);
         let w1_size = remapper.w1_size;
+        let n = r1cs.num_witnesses();
+        if remapper.old_to_new.len() != n
+            || (0..n).any(|i| remapper.old_to_new.get(&i).is_none_or(|&j| j >= n))
+        {
+            return Err(SplitError::IncompleteRemap);
+        }
 
         // Step 4: Remap all builders
         let remapped_w1_builders: Vec<WitnessBuilder> = w1_builders

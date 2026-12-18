@@ -18,6 +18,8 @@ pub enum SplitError {
     },
     /// A w2 random builder exists, but no challenges create a w2 commitment.
     RandomW2WithoutChallenges { builder_idx: usize },
+    /// Builder outputs do not produce every R1CS witness exactly once.
+    IncompleteRemap,
 }
 
 impl fmt::Display for SplitError {
@@ -41,6 +43,7 @@ impl fmt::Display for SplitError {
                     "w2 random builder {builder_idx} without challenges to create w2"
                 )
             }
+            Self::IncompleteRemap => write!(f, "builders do not produce every R1CS witness once"),
         }
     }
 }

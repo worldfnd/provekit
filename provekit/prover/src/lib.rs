@@ -111,6 +111,7 @@ impl Prove for Prover {
     #[cfg(all(feature = "witness-generation", not(target_arch = "wasm32")))]
     #[instrument(skip_all)]
     fn prove_with_inputs(self, inputs: &str, format: Format) -> Result<NoirProof> {
+        ensure!(inputs.len() <= 16 << 20, "Inputs exceed 16 MiB");
         let input_map = format
             .parse(inputs, self.witness_generator.abi())
             .with_context(|| format!("While parsing {} inputs", format.ext()))?;
