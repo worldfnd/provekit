@@ -11,12 +11,12 @@ repository.workspace = true
 [dependencies]
 # Workspace crates
 provekit-common.workspace = true
-provekit-gnark.workspace = true
 
 # 3rd party
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
+hex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -36,12 +36,7 @@ jobs:
 
       - uses: noir-lang/noirup@v0.1.2
         with:
-          toolchain: v1.0.0-beta.11
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 1.24
+          toolchain: v1.0.0
 
       - name: Compile Nargo circuits 
         working-directory: noir-examples/noir-passport/merkle_age_check
@@ -57,7 +52,7 @@ jobs:
         run: |
           for circuit in t_add_dsc_720 t_add_id_data_720 t_add_integrity_commit t_attest; do
             echo "Preparing $circuit"
-            cargo run --release --bin provekit-cli prepare ./target/$circuit.json \
+            cargo run --release --bin provekit-cli prepare --package "$circuit" \
               --pkp ./benchmark-inputs/$circuit-prover.pkp \
               --pkv ./benchmark-inputs/$circuit-verifier.pkv
             echo "Prepared $circuit"
@@ -85,45 +80,3 @@ jobs:
               ./benchmark-inputs/$circuit-proof.np
             echo "Verified $circuit"
           done
-
-      - name: Generate Gnark inputs
-        working-directory: noir-examples/noir-passport/merkle_age_check
-        run: |
-          cargo run --release --bin provekit-cli generate-gnark-inputs \
-            ./benchmark-inputs/t_attest-prover.pkp \
-            ./benchmark-inputs/t_attest-proof.np
-          
-      - name: Run Gnark verifier 
-        working-directory: recursive-verifier
-        run: |
-          go build -o gnark-verifier cmd/cli/main.go
-
-          # Set up cleanup trap
-          cleanup() {
-            if [ ! -z "$MONITOR_PID" ]; then
-              kill $MONITOR_PID 2>/dev/null || true
-            fi
-          }
-          trap cleanup EXIT
-
-          # Start monitoring in background
-          (
-            while true; do
-              echo "=== $(date) ==="
-              echo "Memory:"
-              free -h
-              echo "Disk:"
-              df -h
-              echo "Processes:"
-              ps aux --sort=-%mem | head -5
-              echo "=================="
-              sleep 10  # Check every 10 seconds
-            done
-          ) &
-          MONITOR_PID=$!
-
-          # Run the main process 
-          ./gnark-verifier --config "../noir-examples/noir-passport/merkle_age_check/params_for_recursive_verifier" --r1cs "../noir-examples/noir-passport/merkle_age_check/r1cs.json"
-
-          # Stop monitoring
-          kill $MONITOR_PID

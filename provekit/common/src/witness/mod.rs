@@ -21,7 +21,7 @@ pub use {
     scheduling::{Layer, LayerType, LayeredWitnessBuilders, SplitError, SplitWitnessBuilders},
     witness_builder::{
         CombinedTableEntryInverseData, ConstantTerm, ProductLinearTerm, SumTerm, WitnessBuilder,
-        WitnessCoefficient,
+        WitnessCoefficient, WitnessStage,
     },
     witness_generator::NoirWitnessGenerator,
 };

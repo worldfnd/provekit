@@ -240,6 +240,7 @@ extern "C"
     void pk_free_buf(PKBuf *_Nonnull buf);
 
     /// Set custom allocator functions for memory management.
+    /// Pass both functions or both NULL; a call with only one is ignored.
     ///
     /// @param alloc_fn Function to allocate memory (size, align) -> ptr, or NULL
     /// @param dealloc_fn Function to deallocate memory (ptr, size, align), or NULL

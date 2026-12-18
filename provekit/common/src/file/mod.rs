@@ -23,34 +23,37 @@ pub trait FileFormat: Serialize + for<'a> Deserialize<'a> {
     const EXTENSION: &'static str;
     const VERSION: (u16, u16);
     const COMPRESSION: Compression;
+    /// Largest decompressed payload, in bytes, accepted when reading.
+    const MAX_DECOMPRESSED_SIZE: u64 = 1 << 32;
 }
 
 impl FileFormat for NoirProofScheme {
     const FORMAT: [u8; 8] = *b"NrProScm";
     const EXTENSION: &'static str = "nps";
-    const VERSION: (u16, u16) = (1, 1);
+    const VERSION: (u16, u16) = (1, 2);
     const COMPRESSION: Compression = Compression::Zstd;
 }
 
 impl FileFormat for Prover {
     const FORMAT: [u8; 8] = *b"PrvKitPr";
     const EXTENSION: &'static str = "pkp";
-    const VERSION: (u16, u16) = (1, 1);
+    const VERSION: (u16, u16) = (1, 2);
     const COMPRESSION: Compression = Compression::Xz;
 }
 
 impl FileFormat for Verifier {
     const FORMAT: [u8; 8] = *b"PrvKitVr";
     const EXTENSION: &'static str = "pkv";
-    const VERSION: (u16, u16) = (1, 2);
+    const VERSION: (u16, u16) = (1, 3);
     const COMPRESSION: Compression = Compression::Zstd;
 }
 
 impl FileFormat for NoirProof {
     const FORMAT: [u8; 8] = *b"NPSProof";
     const EXTENSION: &'static str = "np";
-    const VERSION: (u16, u16) = (1, 0);
+    const VERSION: (u16, u16) = (1, 1);
     const COMPRESSION: Compression = Compression::Zstd;
+    const MAX_DECOMPRESSED_SIZE: u64 = 16 << 20;
 }
 
 /// Write a file with format determined from extension.
@@ -73,7 +76,9 @@ pub fn write<T: FileFormat>(value: &T, path: &Path) -> Result<()> {
 pub fn read<T: FileFormat>(path: &Path) -> Result<T> {
     match path.extension().and_then(OsStr::to_str) {
         Some("json") => read_json(path),
-        Some(ext) if ext == T::EXTENSION => read_bin(path, T::FORMAT, T::VERSION),
+        Some(ext) if ext == T::EXTENSION => {
+            read_bin(path, T::FORMAT, T::VERSION, T::MAX_DECOMPRESSED_SIZE)
+        }
         _ => Err(anyhow::anyhow!(
             "Unsupported file extension, please specify .{} or .json",
             T::EXTENSION
@@ -88,5 +93,5 @@ pub fn serialize<T: FileFormat>(value: &T) -> Result<Vec<u8>> {
 
 /// Deserialize a value from bytes in the binary format.
 pub fn deserialize<T: FileFormat>(data: &[u8]) -> Result<T> {
-    deserialize_from_bytes(data, T::FORMAT, T::VERSION)
+    deserialize_from_bytes(data, T::FORMAT, T::VERSION, T::MAX_DECOMPRESSED_SIZE)
 }

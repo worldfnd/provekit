@@ -99,6 +99,7 @@ impl WitnessIndexRemapper {
                 WitnessBuilder::MultiplicitiesForRange(self.remap(*start), *range, new_values)
             }
             WitnessBuilder::Challenge(idx) => WitnessBuilder::Challenge(self.remap(*idx)),
+            WitnessBuilder::Random(idx, stage) => WitnessBuilder::Random(self.remap(*idx), *stage),
             WitnessBuilder::IndexedLogUpDenominator(
                 idx,
                 sz,

@@ -1,6 +1,6 @@
 [package]
 name = "provekit-cli"
-version = "1.0.0"
+version = "1.0.3"
 description = "ProveKit CLI for generating and verifying zero-knowledge proofs"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,6 @@ repository.workspace = true
 [dependencies]
 # Workspace crates
 provekit-common.workspace = true
-provekit-gnark.workspace = true
 provekit-prover.workspace = true
 provekit-r1cs-compiler.workspace = true
 provekit-verifier.workspace = true

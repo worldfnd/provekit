@@ -11,7 +11,7 @@ use {
     acir::{
         circuit::{
             opcodes::{
-                BlackBoxFuncCall, BlockType, ConstantOrWitnessEnum as ConstantOrACIRWitness,
+                BlackBoxFuncCall, BlockType, FunctionInput as ConstantOrACIRWitness, MemOpKind,
             },
             Circuit, Opcode,
         },
@@ -23,8 +23,8 @@ use {
     provekit_common::{
         utils::noir_to_native,
         witness::{
-            ConstantOrR1CSWitness, ConstantTerm, SumTerm, WitnessBuilder, BINOP_ATOMIC_BITS,
-            NUM_DIGITS,
+            ConstantOrR1CSWitness, ConstantTerm, SumTerm, WitnessBuilder, WitnessStage,
+            BINOP_ATOMIC_BITS, NUM_DIGITS,
         },
         FieldElement, NoirElement, R1CS,
     },
@@ -88,6 +88,11 @@ pub struct R1CSBreakdown {
     pub poseidon2_constraints: usize,
     /// Witnesses from Poseidon2 permutation
     pub poseidon2_witnesses:   usize,
+
+    /// Constraints masking the `w_M(α)` openings
+    pub opening_mask_constraints: usize,
+    /// Random witnesses masking the `w_M(α)` openings
+    pub opening_mask_witnesses:   usize,
 }
 
 /// Compiles an ACIR circuit into an [R1CS] instance, comprising of the A, B,
@@ -104,9 +109,6 @@ pub(crate) struct NoirToR1CSCompiler {
     /// Cache for deduplicating product witnesses: (min(a,b), max(a,b)) →
     /// product witness index
     product_cache: std::collections::HashMap<(usize, usize), usize>,
-
-    /// The ACIR witness indices of the initial values of the memory blocks
-    pub initial_memories: BTreeMap<usize, Vec<usize>>,
 }
 
 /// Compile a Noir circuit to an R1CS relation.
@@ -153,12 +155,26 @@ impl NoirToR1CSCompiler {
             ))],
             acir_to_r1cs_witness_map: BTreeMap::new(),
             product_cache: std::collections::HashMap::new(),
-            initial_memories: BTreeMap::new(),
         }
     }
 
     /// Returns the R1CS and the witness map
     pub fn finalize(self) -> (R1CS, Vec<Option<NonZeroU32>>, Vec<WitnessBuilder>) {
+        debug_assert!(
+            {
+                let has_mask = |stage| {
+                    self.witness_builders
+                        .iter()
+                        .any(|b| matches!(b, WitnessBuilder::Random(_, s) if *s == stage))
+                };
+                let has_challenges = self
+                    .witness_builders
+                    .iter()
+                    .any(|b| matches!(b, WitnessBuilder::Challenge(_)));
+                has_mask(WitnessStage::W1) && has_mask(WitnessStage::W2) == has_challenges
+            },
+            "every witness commitment needs opening masks"
+        );
         // Convert witness map to vector
         let len = self
             .acir_to_r1cs_witness_map
@@ -272,6 +288,38 @@ impl NoirToR1CSCompiler {
         sum
     }
 
+    /// Masks the `w_A(α)`, `w_B(α)`, `w_C(α)` openings of each witness
+    /// commitment. They are uniform when every mask row `x` has
+    /// `eq(x, α) ≠ 0`, which fails with probability at most `2·m₀/|𝔽|`.
+    fn add_opening_masks(&mut self) {
+        self.add_opening_mask_gates(WitnessStage::W1);
+        let has_challenges = self
+            .witness_builders
+            .iter()
+            .any(|builder| matches!(builder, WitnessBuilder::Challenge(_)));
+        if has_challenges {
+            self.add_opening_mask_gates(WitnessStage::W2);
+        }
+    }
+
+    /// Adds random witnesses `R_A`, `R_B`, `R_C` in `stage` with the gates
+    /// `R_A · 1 = R_A`, `1 · R_B = R_B` and `R_C · 2 = 2 · R_C`. Their
+    /// contributions to the stage's openings have determinant
+    /// `eq(x_A, α) · eq(x_B, α) · eq(x_C, α)`.
+    fn add_opening_mask_gates(&mut self, stage: WitnessStage) {
+        let one = FieldElement::one();
+        let two = FieldElement::from(2u64);
+        let [r_a, r_b, r_c] = std::array::from_fn(|_| {
+            self.add_witness_builder(WitnessBuilder::Random(self.num_witnesses(), stage))
+        });
+        self.r1cs
+            .add_constraint(&[(one, r_a)], &[(one, self.witness_one())], &[(one, r_a)]);
+        self.r1cs
+            .add_constraint(&[(one, self.witness_one())], &[(one, r_b)], &[(one, r_b)]);
+        self.r1cs
+            .add_constraint(&[(one, r_c)], &[(two, self.witness_one())], &[(two, r_c)]);
+    }
+
     /// Add an ACIR assert zero constraint.
     pub fn add_acir_assert_zero(&mut self, expr: &Expression<NoirElement>) {
         // Create individual constraints for all the multiplication terms and collect
@@ -327,8 +375,21 @@ impl NoirToR1CSCompiler {
         lhs: ConstantOrACIRWitness<NoirElement>,
         rhs: ConstantOrACIRWitness<NoirElement>,
         output: NoirWitness,
+        num_bits: u32,
+        range_checks: &mut BTreeMap<u32, Vec<usize>>,
         target_ops: &mut Vec<(ConstantOrR1CSWitness, ConstantOrR1CSWitness, usize)>,
     ) {
+        // ACVM may remove separate RANGE opcodes because AND/XOR are expected
+        // to constrain their operands to `num_bits`.
+        if num_bits < 32 {
+            for operand in [lhs, rhs] {
+                if let ConstantOrACIRWitness::Witness(witness) = operand {
+                    let witness = self.fetch_r1cs_witness_index(witness);
+                    range_checks.entry(num_bits).or_default().push(witness);
+                }
+            }
+        }
+
         // Get the 32-bit witness indices
         let lhs_witness = match lhs {
             ConstantOrACIRWitness::Witness(w) => self.fetch_r1cs_witness_index(w),
@@ -498,14 +559,12 @@ impl NoirToR1CSCompiler {
                     if *block_type != BlockType::Memory {
                         panic!("MemoryInit block type must be Memory")
                     }
-                    let block_id = block_id.0 as usize;
+                    let block_id = block_id.as_u32() as usize;
                     assert!(
                         !memory_blocks.contains_key(&block_id),
                         "Memory block {} already initialized",
                         block_id
                     );
-                    let acir_indices: Vec<usize> = init.iter().map(|w| w.0 as usize).collect();
-                    self.initial_memories.insert(block_id, acir_indices);
                     let mut block = MemoryBlock::new();
                     init.iter().for_each(|acir_witness| {
                         let r1cs_witness = self.fetch_r1cs_witness_index(*acir_witness);
@@ -513,67 +572,39 @@ impl NoirToR1CSCompiler {
                     });
                     memory_blocks.insert(block_id, block);
                 }
-                Opcode::MemoryOp {
-                    block_id,
-                    op,
-                    predicate,
-                } => {
-                    // Panic if the predicate is set (according to Noir developers, predicate is
-                    // always None and will soon be removed).
-                    assert!(
-                        predicate.is_none(),
-                        "MemoryOp has unexpected predicate: {:?}",
-                        predicate
-                    );
-
-                    let block_id = block_id.0 as usize;
+                Opcode::MemoryOp { block_id, op } => {
+                    let block_id = block_id.as_u32() as usize;
                     assert!(
                         memory_blocks.contains_key(&block_id),
-                        "Memory block {} not initialized before read",
+                        "Memory block {} not initialized before use",
                         block_id
                     );
                     let block = memory_blocks.get_mut(&block_id).unwrap();
 
-                    // `op.index` is _always_ just a single ACIR witness, not a more complicated
-                    // expression, and not a constant. See [here](https://discord.com/channels/1113924620781883405/1356865341065531446)
                     // Static reads are hard-wired into the circuit, or instead rendered as a
                     // dummy dynamic read by introducing a new witness constrained to have the value
                     // of the static address.
-                    let addr = op.index.to_witness().map_or_else(
-                        || {
-                            unimplemented!(
-                                "MemoryOp index must be a single witness, not a more general \
-                                 Expression"
-                            )
-                        },
-                        |acir_witness| self.fetch_r1cs_witness_index(acir_witness),
-                    );
-                    let op = if op.operation.is_zero() {
-                        // Create a new (as yet unconstrained) witness `result_of_read` for the
-                        // result of the read; it will be constrained by later memory block
-                        // processing.
-                        // "In read operations, [op.value] corresponds to the witness index at which
-                        // the value from memory will be written." (from the Noir codebase)
-                        // At R1CS solving time, only need to map over the value of the
-                        // corresponding ACIR witness, whose value is already determined by the ACIR
-                        // solver.
-                        let result_of_read =
-                            self.fetch_r1cs_witness_index(op.value.to_witness().unwrap());
-                        MemoryOperation::Load(addr, result_of_read)
-                    } else {
-                        let new_value =
-                            self.fetch_r1cs_witness_index(op.value.to_witness().unwrap());
-                        MemoryOperation::Store(addr, new_value)
+                    let addr = self.fetch_r1cs_witness_index(op.index);
+                    let op = match op.operation {
+                        MemOpKind::Read => {
+                            // `op.value` is the witness the read result lands in; it is
+                            // constrained by the later memory block processing.
+                            let result_of_read = self.fetch_r1cs_witness_index(op.value);
+                            MemoryOperation::Load(addr, result_of_read)
+                        }
+                        MemOpKind::Write => {
+                            let new_value = self.fetch_r1cs_witness_index(op.value);
+                            MemoryOperation::Store(addr, new_value)
+                        }
                     };
                     block.operations.push(op);
                 }
                 Opcode::BlackBoxFuncCall(black_box_func_call) => match black_box_func_call {
                     BlackBoxFuncCall::RANGE {
                         input: function_input,
+                        num_bits,
                     } => {
-                        let input = function_input.input();
-                        let num_bits = function_input.num_bits();
-                        let input_witness = match input {
+                        let input_witness = match *function_input {
                             ConstantOrACIRWitness::Constant(_) => {
                                 panic!(
                                     "We should never be range-checking a constant value, as this \
@@ -585,29 +616,60 @@ impl NoirToR1CSCompiler {
                             }
                         };
                         range_checks
-                            .entry(num_bits)
+                            .entry(*num_bits)
                             .or_default()
                             .push(input_witness);
                     }
 
                     // Binary operations:
                     // The inputs and outputs will have already been solved for by the ACIR solver.
-                    // Noir blackbox AND/XOR operate on 32-bit values. We decompose into 4 bytes
-                    // and add byte-level ops to leverage the combined byte-level lookup table.
-                    BlackBoxFuncCall::AND { lhs, rhs, output } => {
-                        self.process_binop_opcode(lhs.input(), rhs.input(), *output, &mut and_ops);
-                    }
-                    BlackBoxFuncCall::XOR { lhs, rhs, output } => {
-                        self.process_binop_opcode(lhs.input(), rhs.input(), *output, &mut xor_ops);
-                    }
-                    BlackBoxFuncCall::Poseidon2Permutation {
-                        inputs,
-                        outputs,
-                        len,
+                    // Noir blackbox AND/XOR carry the operand width in `num_bits`. We decompose
+                    // into 4 bytes and add byte-level ops to leverage the combined byte-level
+                    // lookup table.
+                    BlackBoxFuncCall::AND {
+                        lhs,
+                        rhs,
+                        output,
+                        num_bits,
                     } => {
-                        assert_eq!(inputs.len() as u32, *len, "Poseidon2: inputs.len != len");
-                        assert_eq!(outputs.len() as u32, *len, "Poseidon2: outputs.len != len");
-                        let t = *len;
+                        // The byte pipeline decomposes operands into 4 bytes, so it
+                        // covers any width up to 32 but silently truncates wider
+                        // operands. `process_binop_opcode` restores the operand
+                        // constraints the blackbox is expected to carry.
+                        assert!(*num_bits <= 32, "AND: binop pipeline caps at 32 bits");
+                        self.process_binop_opcode(
+                            *lhs,
+                            *rhs,
+                            *output,
+                            *num_bits,
+                            &mut range_checks,
+                            &mut and_ops,
+                        );
+                    }
+                    BlackBoxFuncCall::XOR {
+                        lhs,
+                        rhs,
+                        output,
+                        num_bits,
+                    } => {
+                        // See the AND arm: covers widths up to 32, truncates beyond.
+                        assert!(*num_bits <= 32, "XOR: binop pipeline caps at 32 bits");
+                        self.process_binop_opcode(
+                            *lhs,
+                            *rhs,
+                            *output,
+                            *num_bits,
+                            &mut range_checks,
+                            &mut xor_ops,
+                        );
+                    }
+                    BlackBoxFuncCall::Poseidon2Permutation { inputs, outputs } => {
+                        assert_eq!(
+                            inputs.len(),
+                            outputs.len(),
+                            "Poseidon2: inputs.len != outputs.len"
+                        );
+                        let t = inputs.len() as u32;
 
                         // Only these widths are allowed for Poseidon2
                         assert!(
@@ -618,7 +680,7 @@ impl NoirToR1CSCompiler {
                         // Convert ACIR inputs to (Constant | Witness)
                         let in_wits: Vec<ConstantOrR1CSWitness> = inputs
                             .iter()
-                            .map(|inp| self.fetch_constant_or_r1cs_witness(inp.input()))
+                            .map(|inp| self.fetch_constant_or_r1cs_witness(*inp))
                             .collect();
                         let out_wits: Vec<usize> = outputs
                             .iter()
@@ -633,11 +695,11 @@ impl NoirToR1CSCompiler {
                     } => {
                         let input_witnesses: Vec<ConstantOrR1CSWitness> = inputs
                             .iter()
-                            .map(|input| self.fetch_constant_or_r1cs_witness(input.input()))
+                            .map(|input| self.fetch_constant_or_r1cs_witness(*input))
                             .collect();
                         let hash_witnesses: Vec<ConstantOrR1CSWitness> = hash_values
                             .iter()
-                            .map(|hv| self.fetch_constant_or_r1cs_witness(hv.input()))
+                            .map(|hv| self.fetch_constant_or_r1cs_witness(*hv))
                             .collect();
                         let output_witnesses: Vec<usize> = outputs
                             .iter()
@@ -746,6 +808,12 @@ impl NoirToR1CSCompiler {
         breakdown.range_base_width = add_range_checks(self, range_checks);
         breakdown.range_constraints = self.r1cs.num_constraints() - constraints_before_range;
         breakdown.range_witnesses = self.num_witnesses() - witnesses_before_range;
+
+        let constraints_before_masks = self.r1cs.num_constraints();
+        let witnesses_before_masks = self.num_witnesses();
+        self.add_opening_masks();
+        breakdown.opening_mask_constraints = self.r1cs.num_constraints() - constraints_before_masks;
+        breakdown.opening_mask_witnesses = self.num_witnesses() - witnesses_before_masks;
 
         Ok(breakdown)
     }

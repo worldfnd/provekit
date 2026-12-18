@@ -22,6 +22,15 @@ pub struct SumTerm(
     pub usize,
 );
 
+/// The witness commitment a builder's output belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WitnessStage {
+    /// Committed before the lookup challenges.
+    W1,
+    /// Committed after the lookup challenges.
+    W2,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstantTerm(pub usize, #[serde(with = "serde_ark")] pub FieldElement);
 
@@ -239,6 +248,10 @@ pub enum WitnessBuilder {
         spread_val:   FieldElement,
         multiplicity: usize,
     },
+    /// A uniformly random value that masks the `w_M(α)` openings of the
+    /// given stage's commitment.
+    /// (witness index, stage)
+    Random(usize, WitnessStage),
 }
 
 impl WitnessBuilder {

@@ -69,6 +69,7 @@ cargo bench
 *	Prefer `Result<T, E>` over panicking, use `thiserror` to create `Error` types.
 *	Include doc comments (`///`) for all public items.
 *	Write tests for new functionality.
+*	Test a malicious prover as its own case, apart from bad-witness tests: build the proof with `Prove::prove_dishonestly` and assert that the verifier rejects it.
 *	Use feature flags for optional dependencies or integrations.
 
 ⸻

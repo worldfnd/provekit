@@ -5,7 +5,6 @@ mod noir_proof_scheme;
 pub mod prefix_covector;
 mod prover;
 mod r1cs;
-// pub mod skyscraper;
 pub mod sparse_matrix;
 pub mod utils;
 mod verifier;
@@ -36,7 +35,7 @@ pub use {
 };
 
 /// SHA-256 based transcript sponge for Fiat-Shamir.
-pub type TranscriptSponge = spongefish::instantiations::SHA256;
+pub type TranscriptSponge = spongefish::instantiations::Hash<sha2::Sha256>;
 
 /// Register provekit's custom implementations in whir's global registries.
 ///
@@ -47,11 +46,7 @@ pub fn register_ntt() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<FieldElement>> =
-            Arc::new(whir::algebra::ntt::ArkNtt::<FieldElement>::default());
+            Arc::new(whir::algebra::ntt::NttEngine::<FieldElement>::new_from_fftfield());
         whir::algebra::ntt::NTT.insert(ntt);
-
-        // let skyscraper: Arc<dyn whir::hash::HashEngine> =
-        //     Arc::new(skyscraper::SkyscraperHashEngine);
-        // whir::hash::ENGINES.register(skyscraper);
     });
 }
