@@ -1,5 +1,6 @@
 use {
     crate::{FieldElement, InternedFieldElement, Interner},
+    anyhow::ensure,
     ark_std::Zero,
     rayon::{
         iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator},
@@ -132,7 +133,7 @@ fn decode_col_deltas(deltas: &[u32], new_row_indices: &[u32], total_entries: usi
         // Subsequent columns are cumulative deltas
         let mut prev_col = first_col;
         for _ in 1..row_len {
-            let col = prev_col + deltas[delta_idx];
+            let col = prev_col.wrapping_add(deltas[delta_idx]);
             col_indices.push(col);
             prev_col = col;
             delta_idx += 1;
@@ -140,6 +141,20 @@ fn decode_col_deltas(deltas: &[u32], new_row_indices: &[u32], total_entries: usi
     }
 
     col_indices
+}
+
+/// Whether `decode_col_deltas` can safely decode these rows; column values are
+/// checked by `SparseMatrix::validate`.
+fn is_decodable(num_rows: usize, new_row_indices: &[u32], deltas: &[u32], total: usize) -> bool {
+    new_row_indices.len() == num_rows
+        && deltas.len() == total
+        && new_row_indices
+            .first()
+            .map_or(total == 0, |&first| first == 0)
+        && new_row_indices.windows(2).all(|w| w[0] <= w[1])
+        && new_row_indices
+            .last()
+            .is_none_or(|&last| last as usize <= total)
 }
 
 impl Serialize for SparseMatrix {
@@ -204,6 +219,9 @@ impl<'de> Deserialize<'de> for SparseMatrix {
                     .next_element()?
                     .ok_or_else(|| serde::de::Error::invalid_length(4, &self))?;
 
+                if !is_decodable(num_rows, &new_row_indices, &col_deltas, values.len()) {
+                    return Err(serde::de::Error::custom("malformed sparse matrix"));
+                }
                 let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
 
                 Ok(SparseMatrix {
@@ -270,6 +288,9 @@ impl<'de> Deserialize<'de> for SparseMatrix {
                     col_deltas.ok_or_else(|| serde::de::Error::missing_field("col_deltas"))?;
                 let values = values.ok_or_else(|| serde::de::Error::missing_field("values"))?;
 
+                if !is_decodable(num_rows, &new_row_indices, &col_deltas, values.len()) {
+                    return Err(serde::de::Error::custom("malformed sparse matrix"));
+                }
                 let col_indices = decode_col_deltas(&col_deltas, &new_row_indices, values.len());
 
                 Ok(SparseMatrix {
@@ -320,6 +341,24 @@ impl SparseMatrix {
 
     pub fn num_entries(&self) -> usize {
         self.values.len()
+    }
+
+    /// Check column bounds and order, and that values reference `interner`.
+    pub fn validate(&self, interner: &Interner) -> anyhow::Result<()> {
+        let bounds = self.new_row_indices.iter().map(|&i| i as usize);
+        let ends = bounds.clone().skip(1).chain([self.values.len()]);
+        ensure!(
+            bounds
+                .zip(ends)
+                .all(|(s, e)| self.col_indices[s..e].windows(2).all(|w| w[0] < w[1]))
+                && self
+                    .col_indices
+                    .iter()
+                    .all(|&c| (c as usize) < self.num_cols)
+                && self.values.iter().all(|&v| interner.get(v).is_some()),
+            "malformed sparse matrix"
+        );
+        Ok(())
     }
 
     pub fn delta_encoding_stats(&self) -> DeltaEncodingStats {
