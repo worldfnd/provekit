@@ -10,7 +10,7 @@ use {
         counting_writer::CountingWriter,
         json::{read_json, write_json},
     },
-    crate::{NoirProof, NoirProofScheme, Prover, Verifier, WhirR1CSScheme, R1CS},
+    crate::{NoirProof, NoirProofScheme, Prover, Verifier},
     anyhow::{ensure, Context as _, Result},
     serde::{Deserialize, Serialize},
     std::{ffi::OsStr, path::Path},
@@ -32,15 +32,6 @@ pub trait FileFormat: Serialize + for<'a> Deserialize<'a> {
     }
 }
 
-fn validate_prover(functions: usize, w1: usize, whir: &WhirR1CSScheme, r1cs: &R1CS) -> Result<()> {
-    ensure!(functions == 1, "Program must have one entry point");
-    ensure!(
-        w1 == whir.w1_size,
-        "Witness split does not match WHIR scheme"
-    );
-    whir.validate(r1cs)
-}
-
 impl FileFormat for NoirProofScheme {
     const FORMAT: [u8; 8] = *b"NrProScm";
     const EXTENSION: &'static str = "nps";
@@ -48,12 +39,11 @@ impl FileFormat for NoirProofScheme {
     const COMPRESSION: Compression = Compression::Zstd;
 
     fn validate(&self) -> Result<()> {
-        validate_prover(
-            self.program.functions.len(),
-            self.split_witness_builders.w1_size,
-            &self.whir_for_witness,
-            &self.r1cs,
-        )
+        ensure!(
+            self.program.functions.len() == 1,
+            "Program must have one entry point"
+        );
+        self.whir_for_witness.validate(&self.r1cs)
     }
 }
 
@@ -64,12 +54,11 @@ impl FileFormat for Prover {
     const COMPRESSION: Compression = Compression::Xz;
 
     fn validate(&self) -> Result<()> {
-        validate_prover(
-            self.program.functions.len(),
-            self.split_witness_builders.w1_size,
-            &self.whir_for_witness,
-            &self.r1cs,
-        )
+        ensure!(
+            self.program.functions.len() == 1,
+            "Program must have one entry point"
+        );
+        self.whir_for_witness.validate(&self.r1cs)
     }
 }
 

@@ -5,19 +5,14 @@ use {
     },
     anyhow::{ensure, Context as _},
     serde::{Deserialize, Deserializer, Serialize},
-    std::collections::HashSet,
     whir::{
         algebra::embedding::Identity, transcript, DecodingRegime, KneeWeight, Mode, Params,
-        ProtocolConfig, ProtocolSpec, RateSchedule,
+        ProtocolConfig, RateSchedule,
     },
 };
 
 pub type WhirConfig = ProtocolConfig<Identity<FieldElement>>;
 pub type WhirZkConfig = ProtocolConfig<Identity<FieldElement>>;
-
-const MIN_WHIR_NUM_VARIABLES: usize = 14;
-/// Largest size whose rate-2 codeword fits BN254's NTT order (2^28).
-const MAX_WHIR_NUM_VARIABLES: usize = 26;
 
 /// Type alias for the whir domain separator used in provekit's outer protocol.
 pub type WhirDomainSeparator = transcript::DomainSeparator<'static, ()>;
@@ -46,24 +41,7 @@ fn deserialize_whir_witness<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<WhirZkConfig, D::Error> {
     crate::register_ntt();
-    let params = ProtocolSpec::<Identity<FieldElement>>::deserialize(deserializer)?.params;
-    // Only accept the configuration `new_whir_zk_config_for_size` produces.
-    let expected = Params {
-        mode:     Mode::ZeroKnowledge,
-        regime:   DecodingRegime::Johnson,
-        bits:     128,
-        pow:      0,
-        hash:     whir::hash::SHA2,
-        size:     params.size,
-        rate:     2,
-        folds:    [3, 3],
-        schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
-    };
-    let sizes = 1 << MIN_WHIR_NUM_VARIABLES..=1 << MAX_WHIR_NUM_VARIABLES;
-    if params != expected || !params.size.is_power_of_two() || !sizes.contains(&params.size) {
-        return Err(serde::de::Error::custom("unsupported WHIR configuration"));
-    }
-    WhirZkConfig::derive(params).map_err(serde::de::Error::custom)
+    WhirZkConfig::deserialize(deserializer)
 }
 
 impl WhirR1CSScheme {
@@ -85,39 +63,41 @@ impl WhirR1CSScheme {
         for m in [a, b, c] {
             m.validate(&r1cs.interner)?;
         }
-        ensure!(
-            r1cs.num_public_inputs < self.w1_size
-                && self.has_public_inputs == (r1cs.num_public_inputs > 0),
-            "WHIR scheme public inputs do not match R1CS"
-        );
         let w2_size = r1cs
             .num_witnesses()
             .checked_sub(self.w1_size)
             .context("w1_size exceeds R1CS witness count")?;
-        let mut seen = HashSet::new();
         ensure!(
             self.num_challenges == self.challenge_offsets.len()
-                && (self.num_challenges > 0 || w2_size == 0)
-                && self
-                    .challenge_offsets
-                    .iter()
-                    .all(|&o| o < w2_size && seen.insert(o)),
+                && self.challenge_offsets.iter().all(|&o| o < w2_size),
             "Invalid WHIR challenge offsets"
         );
 
-        // Mirrors `new_for_r1cs`, including room for the blinding polynomial.
+        // Recompute what `new_for_r1cs` derives, including the WHIR parameters.
         let m_0 = next_power_of_two(r1cs.num_constraints()).max(1);
         let mut m = next_power_of_two(self.w1_size)
             .max(next_power_of_two(w2_size))
-            .max(MIN_WHIR_NUM_VARIABLES);
-        ensure!(m <= MAX_WHIR_NUM_VARIABLES, "R1CS is too large for WHIR");
-        if (1 << m) - self.w1_size < 4 * m_0 {
+            .max(14);
+        if (1u64 << m) - (self.w1_size as u64) < 4 * m_0 as u64 {
             m += 1;
         }
+        let params = self.whir_witness.params();
+        let expected = Params {
+            mode:     Mode::ZeroKnowledge,
+            regime:   DecodingRegime::Johnson,
+            bits:     128,
+            pow:      0,
+            hash:     whir::hash::SHA2,
+            size:     params.size,
+            rate:     2,
+            folds:    [3, 3],
+            schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
+        };
         ensure!(
             (self.m, self.m_0, self.a_num_terms) == (m, m_0, next_power_of_two(a.num_entries()))
-                && self.whir_witness.params().size == 1 << m,
-            "WHIR scheme dimensions do not match R1CS"
+                && params.size.trailing_zeros() as usize == m
+                && *params == expected,
+            "WHIR scheme does not match R1CS"
         );
         ensure!(r1cs.hash() == self.r1cs_hash, "R1CS hash mismatch");
         Ok(())
