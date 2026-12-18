@@ -36,6 +36,11 @@ pub unsafe extern "C" fn pk_set_allocator(
     alloc_fn: Option<AllocFn>,
     dealloc_fn: Option<DeallocFn>,
 ) {
+    // A lone callback would have one allocator free the other's memory.
+    if alloc_fn.is_some() != dealloc_fn.is_some() {
+        return;
+    }
+
     // If both are None and mmap allocator is configured, use mmap mode
     if alloc_fn.is_none() && dealloc_fn.is_none() {
         if crate::mmap_allocator::is_configured() {
