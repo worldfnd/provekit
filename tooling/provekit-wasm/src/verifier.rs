@@ -22,8 +22,12 @@ impl Verifier {
         let inner = if is_binary {
             parse_binary_verifier(verifier_data)?
         } else {
-            serde_json::from_slice(verifier_data)
-                .map_err(|err| JsError::new(&format!("Failed to parse verifier JSON: {err}")))?
+            let verifier: VerifierCore = serde_json::from_slice(verifier_data)
+                .map_err(|err| JsError::new(&format!("Failed to parse verifier JSON: {err}")))?;
+            verifier
+                .validate()
+                .map_err(|err| JsError::new(&format!("Invalid verifier data: {err:#}")))?;
+            verifier
         };
         Ok(Self { inner })
     }

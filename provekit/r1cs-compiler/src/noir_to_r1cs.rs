@@ -17,7 +17,7 @@ use {
         },
         native_types::{Expression, Witness as NoirWitness},
     },
-    anyhow::{bail, Result},
+    anyhow::{bail, ensure, Result},
     ark_ff::PrimeField,
     ark_std::One,
     provekit_common::{
@@ -815,6 +815,15 @@ impl NoirToR1CSCompiler {
         breakdown.opening_mask_constraints = self.r1cs.num_constraints() - constraints_before_masks;
         breakdown.opening_mask_witnesses = self.num_witnesses() - witnesses_before_masks;
 
+        // `finalize` allocates a dense map indexed by ACIR witness IDs; 2^28 is far
+        // beyond any provable circuit and caps that map at 1 GiB.
+        ensure!(
+            self.acir_to_r1cs_witness_map
+                .keys()
+                .next_back()
+                .is_none_or(|&i| i < 1 << 28),
+            "ACIR witness index too large"
+        );
         Ok(breakdown)
     }
 }

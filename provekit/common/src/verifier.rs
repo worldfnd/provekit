@@ -2,6 +2,7 @@ use {
     crate::{
         noir_proof_scheme::NoirProofScheme, utils::serde_jsonify, whir_r1cs::WhirR1CSScheme, R1CS,
     },
+    anyhow::{Context as _, Result},
     noirc_abi::Abi,
     serde::{Deserialize, Serialize},
 };
@@ -22,5 +23,12 @@ impl Verifier {
             whir_for_witness: Some(scheme.whir_for_witness),
             abi:              scheme.witness_generator.abi.clone(),
         }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.whir_for_witness
+            .as_ref()
+            .context("Verifier is missing WHIR scheme")?
+            .validate(&self.r1cs)
     }
 }

@@ -68,13 +68,11 @@ pub fn noir_to_native(n: NoirElement) -> FieldElement {
 
 /// Calculates the degree of the next smallest power of two
 pub const fn next_power_of_two(n: usize) -> usize {
-    let mut power = 1;
-    let mut ans = 0;
-    while power < n {
-        power <<= 1;
-        ans += 1;
+    if n <= 1 {
+        0
+    } else {
+        (usize::BITS - (n - 1).leading_zeros()) as usize
     }
-    ans
 }
 
 /// Pads the vector with 0 so that the number of elements in the vector is a

@@ -86,16 +86,24 @@ fn decompress_impl(data: &[u8]) -> Result<Vec<u8>, String> {
 pub fn parse_binary_prover(data: &[u8]) -> Result<Prover, JsError> {
     let payload = parse_binary_header(data, &PROVER_FORMAT, PROVER_VERSION, "prover")?;
     let decompressed = decompress(payload)?;
-    postcard::from_bytes(&decompressed)
-        .map_err(|err| JsError::new(&format!("Failed to deserialize prover data: {err}")))
+    let prover: Prover = postcard::from_bytes(&decompressed)
+        .map_err(|err| JsError::new(&format!("Failed to deserialize prover data: {err}")))?;
+    prover
+        .validate()
+        .map_err(|err| JsError::new(&format!("Invalid prover data: {err:#}")))?;
+    Ok(prover)
 }
 
 /// Parses a binary verifier artifact (.pkv format).
 pub fn parse_binary_verifier(data: &[u8]) -> Result<Verifier, JsError> {
     let payload = parse_binary_header(data, &VERIFIER_FORMAT, VERIFIER_VERSION, "verifier")?;
     let decompressed = decompress(payload)?;
-    postcard::from_bytes(&decompressed)
-        .map_err(|err| JsError::new(&format!("Failed to deserialize verifier data: {err}")))
+    let verifier: Verifier = postcard::from_bytes(&decompressed)
+        .map_err(|err| JsError::new(&format!("Failed to deserialize verifier data: {err}")))?;
+    verifier
+        .validate()
+        .map_err(|err| JsError::new(&format!("Invalid verifier data: {err:#}")))?;
+    Ok(verifier)
 }
 
 #[cfg(test)]

@@ -46,6 +46,20 @@ pub fn solve_witness_vec(
     transcript: &mut ProverState<TranscriptSponge>,
     checked: bool,
 ) -> Result<()> {
+    // Invalid witness values or witness plans must return an error, not abort.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        solve_layers(witness, plan, acir_map, transcript, checked)
+    }))
+    .map_err(|_| anyhow::anyhow!("Witness solving failed on invalid input"))?
+}
+
+fn solve_layers(
+    witness: &mut Vec<Option<FieldElement>>,
+    plan: LayeredWitnessBuilders,
+    acir_map: &WitnessMap<NoirElement>,
+    transcript: &mut ProverState<TranscriptSponge>,
+    checked: bool,
+) -> Result<()> {
     for layer in &plan.layers {
         match layer.typ {
             LayerType::Other => {

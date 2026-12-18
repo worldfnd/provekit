@@ -25,6 +25,11 @@ pub trait FileFormat: Serialize + for<'a> Deserialize<'a> {
     const COMPRESSION: Compression;
     /// Largest decompressed payload, in bytes, accepted when reading.
     const MAX_DECOMPRESSED_SIZE: u64 = 1 << 32;
+
+    /// Checks run on every value loaded by [`read`] or [`deserialize`].
+    fn validate(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl FileFormat for NoirProofScheme {
@@ -32,6 +37,10 @@ impl FileFormat for NoirProofScheme {
     const EXTENSION: &'static str = "nps";
     const VERSION: (u16, u16) = (1, 2);
     const COMPRESSION: Compression = Compression::Zstd;
+
+    fn validate(&self) -> Result<()> {
+        Self::validate(self)
+    }
 }
 
 impl FileFormat for Prover {
@@ -39,6 +48,10 @@ impl FileFormat for Prover {
     const EXTENSION: &'static str = "pkp";
     const VERSION: (u16, u16) = (1, 2);
     const COMPRESSION: Compression = Compression::Xz;
+
+    fn validate(&self) -> Result<()> {
+        Self::validate(self)
+    }
 }
 
 impl FileFormat for Verifier {
@@ -46,6 +59,10 @@ impl FileFormat for Verifier {
     const EXTENSION: &'static str = "pkv";
     const VERSION: (u16, u16) = (1, 3);
     const COMPRESSION: Compression = Compression::Zstd;
+
+    fn validate(&self) -> Result<()> {
+        Self::validate(self)
+    }
 }
 
 impl FileFormat for NoirProof {
@@ -74,7 +91,7 @@ pub fn write<T: FileFormat>(value: &T, path: &Path) -> Result<()> {
 /// Read a file with format determined from extension.
 #[instrument()]
 pub fn read<T: FileFormat>(path: &Path) -> Result<T> {
-    match path.extension().and_then(OsStr::to_str) {
+    let value: T = match path.extension().and_then(OsStr::to_str) {
         Some("json") => read_json(path),
         Some(ext) if ext == T::EXTENSION => {
             read_bin(path, T::FORMAT, T::VERSION, T::MAX_DECOMPRESSED_SIZE)
@@ -83,7 +100,9 @@ pub fn read<T: FileFormat>(path: &Path) -> Result<T> {
             "Unsupported file extension, please specify .{} or .json",
             T::EXTENSION
         )),
-    }
+    }?;
+    value.validate()?;
+    Ok(value)
 }
 
 /// Serialize a value to bytes using the binary format.
@@ -93,5 +112,7 @@ pub fn serialize<T: FileFormat>(value: &T) -> Result<Vec<u8>> {
 
 /// Deserialize a value from bytes in the binary format.
 pub fn deserialize<T: FileFormat>(data: &[u8]) -> Result<T> {
-    deserialize_from_bytes(data, T::FORMAT, T::VERSION, T::MAX_DECOMPRESSED_SIZE)
+    let value: T = deserialize_from_bytes(data, T::FORMAT, T::VERSION, T::MAX_DECOMPRESSED_SIZE)?;
+    value.validate()?;
+    Ok(value)
 }
