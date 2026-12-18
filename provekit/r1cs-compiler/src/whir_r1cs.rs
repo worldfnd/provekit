@@ -1,7 +1,8 @@
 use {
     anyhow::{ensure, Result},
-    provekit_common::{utils::next_power_of_two, WhirR1CSScheme, WhirZkConfig, R1CS},
-    whir::{DecodingRegime, KneeWeight, Mode, Params, RateSchedule},
+    provekit_common::{
+        utils::next_power_of_two, whir_zk_params, WhirR1CSScheme, WhirZkConfig, R1CS,
+    },
 };
 
 const MIN_WHIR_NUM_VARIABLES: usize = 14;
@@ -86,18 +87,7 @@ impl WhirR1CSSchemeBuilder for WhirR1CSScheme {
                 )
             })?;
 
-        WhirZkConfig::derive(Params {
-            mode: Mode::ZeroKnowledge,
-            regime: DecodingRegime::Johnson,
-            bits: 128,
-            pow: 0,
-            hash: whir::hash::SHA2,
-            size,
-            rate: 2,
-            folds: [3, 3],
-            schedule: RateSchedule::Adaptive(KneeWeight::from(0.5)),
-        })
-        .map_err(|err| {
+        WhirZkConfig::derive(whir_zk_params(size)).map_err(|err| {
             anyhow::anyhow!(
                 "Circuit is too large for WHIR parameters (witness polynomial size 2^{nv}): {err}"
             )
@@ -107,7 +97,10 @@ impl WhirR1CSSchemeBuilder for WhirR1CSScheme {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {
+        super::*,
+        whir::{DecodingRegime, Mode},
+    };
 
     fn assert_derived_zk_config(
         config: &WhirZkConfig,

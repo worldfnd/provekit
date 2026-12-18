@@ -121,18 +121,11 @@ fn decode_col_deltas_checked(
         || u32::try_from(total_entries).is_err()
         || new_row_indices.len() != num_rows
         || deltas.len() != total_entries
+        || new_row_indices
+            .first()
+            .map_or(total_entries != 0, |&first| first != 0)
     {
-        return Err("invalid sparse matrix dimensions or lengths");
-    }
-    if num_rows == 0 {
-        return if total_entries == 0 {
-            Ok(Vec::new())
-        } else {
-            Err("zero-row sparse matrix cannot contain entries")
-        };
-    }
-    if new_row_indices[0] != 0 {
-        return Err("sparse matrix first row index must be 0");
+        return Err("invalid sparse matrix dimensions or row indices");
     }
     // Row ranges tile `0..total_entries`, so each row's deltas are
     // `deltas[start..end]`.
