@@ -166,31 +166,13 @@ pub async fn verify_handler(
 
 /// Perform the proof verification using services
 async fn verification(
-    state: &AppState,
-    request: &VerifyRequest,
-    cancellation_token: CancellationToken,
+    _state: &AppState,
+    _request: &VerifyRequest,
+    _cancellation_token: CancellationToken,
 ) -> AppResult<u64> {
-    // Decode and validate the NoirProof
-    let proof = request
-        .decode_noir_proof()
-        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
-
-    info!("Successfully decoded NoirProof from request");
-
-    // Download and prepare artifacts
-    let (verifier, paths) = state
-        .artifact_service
-        .prepare_artifacts(
-            &request.pkv_url,
-            &request.r1cs_url,
-            request.pk_url.as_deref(),
-            request.vk_url.as_deref(),
-        )
-        .await?;
-
-    // Perform verification
-    state
-        .verification_service
-        .verify_proof(request, &proof, &verifier, &paths, cancellation_token)
-        .await
+    // Reject before downloading or loading any remote artifacts: gnark/Groth16
+    // recursive verification is deprecated and not supported with ZOOK.
+    Err(AppError::NotImplemented(
+        "gnark parameter export is deprecated and not supported with zook".to_string(),
+    ))
 }
