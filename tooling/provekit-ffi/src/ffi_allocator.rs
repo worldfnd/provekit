@@ -4,8 +4,8 @@
 //! 1. Callback mode: Delegates to host (Swift) via FFI callbacks
 //! 2. Mmap mode: Pure Rust mmap-based allocation (no FFI overhead)
 //!
-//! SAFETY: pk_set_allocator must be called before any allocations occur.
-//! Once allocations have started, switching modes is undefined behavior.
+//! pk_set_allocator must be called before any allocations occur. Once
+//! allocations have started the allocator is fixed and later calls are ignored.
 
 use std::{
     alloc::{GlobalAlloc, Layout},
@@ -23,6 +23,23 @@ static DEALLOC_FN: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 /// Mode selector: true = use mmap allocator, false = use callbacks
 static USE_MMAP_ALLOCATOR: AtomicBool = AtomicBool::new(false);
 
+/// Set by the first allocation. Memory has to be freed by the allocator that
+/// handed it out, so from then on the allocator can no longer be switched.
+static ALLOCATED: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+fn mark_allocated() {
+    if !ALLOCATED.load(Ordering::Relaxed) {
+        ALLOCATED.store(true, Ordering::Release);
+    }
+}
+
+/// Whether host callbacks are installed. The mmap allocator cannot free their
+/// memory, so it must not replace them.
+pub fn uses_callbacks() -> bool {
+    !ALLOC_FN.load(Ordering::Acquire).is_null()
+}
+
 /// Activate mmap mode so the global allocator routes through the mmap
 /// allocator.
 pub fn activate_mmap_mode() {
@@ -38,6 +55,11 @@ pub unsafe extern "C" fn pk_set_allocator(
 ) {
     // A lone callback would have one allocator free the other's memory.
     if alloc_fn.is_some() != dealloc_fn.is_some() {
+        return;
+    }
+
+    // Live allocations would be freed by an allocator that did not make them.
+    if ALLOCATED.load(Ordering::Acquire) {
         return;
     }
 
@@ -87,6 +109,8 @@ fn load_dealloc_fn() -> Option<DeallocFn> {
 unsafe impl GlobalAlloc for FfiAllocator {
     #[inline(always)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        mark_allocated();
+
         // Check if we should use mmap allocator
         if USE_MMAP_ALLOCATOR.load(Ordering::Relaxed) {
             return crate::mmap_allocator::MMAP_ALLOCATOR.alloc(layout);
@@ -115,6 +139,8 @@ unsafe impl GlobalAlloc for FfiAllocator {
 
     #[inline(always)]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        mark_allocated();
+
         // For mmap allocator, delegate (it handles zeroing)
         if USE_MMAP_ALLOCATOR.load(Ordering::Relaxed) {
             return crate::mmap_allocator::MMAP_ALLOCATOR.alloc_zeroed(layout);

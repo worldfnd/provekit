@@ -13,8 +13,11 @@ use {
         alloc::{GlobalAlloc, Layout, System},
         collections::HashMap,
         ffi::c_char,
-        fs::{self, OpenOptions},
-        os::unix::io::AsRawFd,
+        fs::{self, DirBuilder, OpenOptions},
+        os::unix::{
+            fs::{DirBuilderExt, OpenOptionsExt},
+            io::AsRawFd,
+        },
         path::PathBuf,
         ptr,
         sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -148,29 +151,48 @@ fn init_swap_pool(size: usize, swap_dir: Option<PathBuf>) -> bool {
     // Clean up any orphaned swap files from previous runs first
     cleanup_orphaned_swap_files();
 
-    let temp_dir = swap_dir.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("provekit_swap_{}", std::process::id()))
-    });
+    let mut dir_builder = DirBuilder::new();
+    let temp_dir = match swap_dir {
+        Some(dir) => {
+            dir_builder.recursive(true);
+            dir
+        }
+        None => {
+            dir_builder.mode(0o700);
+            let tmp = std::env::temp_dir();
+            let _ = fs::create_dir_all(&tmp);
+            let dir = tmp.join(format!("provekit_swap_{}", std::process::id()));
+            // The name is predictable, so anything already there is stale or
+            // planted. Creating the directory fails unless it could be removed.
+            let _ = fs::remove_dir_all(&dir);
+            dir
+        }
+    };
 
-    if fs::create_dir_all(&temp_dir).is_err() {
+    if dir_builder.create(&temp_dir).is_err() {
         return false;
     }
 
     let file_path = temp_dir.join("pool.swap");
 
+    // `create_new` refuses an existing file or symlink, so drop a stale one first.
+    let _ = fs::remove_file(&file_path);
     let file = match OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .mode(0o600)
         .open(&file_path)
     {
         Ok(f) => f,
         Err(_) => return false,
     };
 
+    // The open descriptor keeps the mapping usable; without a name the witness
+    // data cannot be opened by anyone else and is released when the process ends.
+    let _ = fs::remove_file(&file_path);
+
     if file.set_len(size as u64).is_err() {
-        let _ = fs::remove_file(&file_path);
         return false;
     }
 
@@ -186,7 +208,6 @@ fn init_swap_pool(size: usize, swap_dir: Option<PathBuf>) -> bool {
     };
 
     if ptr == libc::MAP_FAILED {
-        let _ = fs::remove_file(&file_path);
         return false;
     }
 
