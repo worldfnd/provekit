@@ -213,17 +213,17 @@ impl ProveR1CS for Prover {
         );
 
         // Verify that ACIR-derived public inputs match the R1CS witness layout.
-        debug_assert!(
-            !checked || {
-                let n = public_inputs.0.len();
-                n == 0
-                    || witness[1..=n]
+        if checked {
+            ensure!(
+                witness.get(1..=public_inputs.len()).is_some_and(|slots| {
+                    slots
                         .iter()
-                        .zip(public_inputs.0.iter())
-                        .all(|(w, pi)| w.map_or(false, |v| v == *pi))
-            },
-            "Public inputs from ACIR witness map do not match witness[1..=N]"
-        );
+                        .zip(&public_inputs.0)
+                        .all(|(w, pi)| *w == Some(*pi))
+                }),
+                "Public inputs from ACIR witness map do not match witness[1..=N]"
+            );
+        }
 
         let w1 = {
             let _s = info_span!("allocate_w1").entered();
