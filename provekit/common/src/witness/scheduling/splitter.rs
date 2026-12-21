@@ -259,11 +259,6 @@ impl<'a> WitnessSplitter<'a> {
 
         // Sanity check: all public inputs must have builders in w1 (O(P) lookups)
         for &acir_idx in acir_public_inputs_indices_set {
-            // ACIR witness 0 is always the constant-one witness, handled
-            // separately via mandatory_w1.insert(0) above — not a regular ACIR witness.
-            if acir_idx == 0 {
-                continue;
-            }
             match acir_to_builder.get(&acir_idx) {
                 Some(&builder_idx) if w1_indices_set.contains(&builder_idx) => {}
                 Some(&builder_idx) => {
