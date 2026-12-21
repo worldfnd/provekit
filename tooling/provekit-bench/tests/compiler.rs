@@ -408,6 +408,30 @@ fn test_public_input_binding_exploit() {
     );
 }
 
+/// A public input that no constraint references must still get its own
+/// witness, so the proof carries the ABI's public inputs and verifies.
+#[test]
+fn test_unused_public_input_verifies() {
+    use provekit_common::witness::PublicInputs;
+
+    let test_case_path =
+        Path::new("../../noir-examples/noir-r1cs-test-programs/unused-public-input");
+    let schema = load_proof_scheme(test_case_path);
+    assert_eq!(schema.r1cs.num_public_inputs, 2);
+
+    // nonce = 7, x = 3 -> (nonce, return) = (7, 10)
+    let proof = Prover::from_noir_proof_scheme(schema.clone())
+        .prove_with_toml(test_case_path.join("Prover.toml"))
+        .expect("Proving");
+    assert_eq!(
+        proof.public_inputs,
+        PublicInputs::from_vec(vec![FieldElement::from(7u64), FieldElement::from(10u64)])
+    );
+    Verifier::from_noir_proof_scheme(schema)
+        .verify(&proof)
+        .expect("Verifying proof");
+}
+
 /// Noir bounds an index into an array of multi-field elements with the memory
 /// opcode alone, so an out-of-range address must not yield an accepted proof.
 #[test]
