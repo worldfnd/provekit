@@ -14,7 +14,7 @@ members = [
   "tooling/cli",
   "tooling/provekit-bench",
   "tooling/provekit-ffi",
-  "tooling/provekit-gnark",
+  # "tooling/provekit-gnark",
   "tooling/provekit-wasm",
   "tooling/verifier-server",
   # "ntt",
@@ -102,7 +102,7 @@ provekit-bench = { path = "tooling/provekit-bench" }
 provekit-cli = { path = "tooling/cli", version = "1.1.1" }
 provekit-common = { path = "provekit/common", version = "1.1.1" }
 provekit-ffi = { path = "tooling/provekit-ffi" }
-provekit-gnark = { path = "tooling/provekit-gnark", version = "1.1.1" }
+# provekit-gnark = { path = "tooling/provekit-gnark", version = "1.0.3" }
 provekit-prover = { path = "provekit/prover", version = "1.1.1" }
 provekit-r1cs-compiler = { path = "provekit/r1cs-compiler", version = "1.1.1" }
 provekit-verifier = { path = "provekit/verifier", version = "1.1.1" }
