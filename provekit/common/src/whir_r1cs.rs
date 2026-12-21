@@ -52,7 +52,8 @@ impl WhirR1CSScheme {
 
     /// Check that this scheme is the one `new_for_r1cs` derives for `r1cs`.
     /// Run on every artifact loaded through `file::read`, `file::deserialize`,
-    /// or the WASM bindings.
+    /// or the WASM bindings. `r1cs_hash` is checked in `verify`, which takes
+    /// the R1CS as a separate argument.
     pub fn validate(&self, r1cs: &R1CS) -> anyhow::Result<()> {
         let (a, b, c) = (&r1cs.a, &r1cs.b, &r1cs.c);
         ensure!(
@@ -112,7 +113,6 @@ impl WhirR1CSScheme {
                 && *params == expected,
             "WHIR scheme does not match R1CS"
         );
-        ensure!(r1cs.hash() == self.r1cs_hash, "R1CS hash mismatch");
         Ok(())
     }
 }
