@@ -1,6 +1,6 @@
 [package]
 name = "provekit-common"
-version = "1.2.0"
+version = "1.2.1"
 description = "Common types and utilities for the ProveKit proving system"
 edition.workspace = true
 rust-version.workspace = true
