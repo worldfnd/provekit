@@ -104,7 +104,7 @@ pub unsafe extern "C" fn pk_configure_memory(
     use_file_backed: bool,
     swap_file_path: *const c_char,
 ) -> c_int {
-    if ram_limit_bytes == 0 {
+    if ram_limit_bytes == 0 || crate::ffi_allocator::uses_callbacks() {
         return PKStatus::InvalidInput.into();
     }
 

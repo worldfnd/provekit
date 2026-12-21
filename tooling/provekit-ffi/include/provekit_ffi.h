@@ -70,6 +70,7 @@ extern "C"
     int pk_init(void);
 
     /// Configure the mmap-based memory allocator (MUST be called before pk_init).
+    /// Fails if a custom allocator is set with pk_set_allocator.
     ///
     /// @param ram_limit_bytes Maximum RAM before using swap (must be > 0)
     /// @param use_file_backed Whether to use file-backed mmap for swap
@@ -241,6 +242,8 @@ extern "C"
 
     /// Set custom allocator functions for memory management.
     /// Pass both functions or both NULL; a call with only one is ignored.
+    /// Call it before any other ProveKit function: once ProveKit has allocated
+    /// memory the allocator is fixed and the call is ignored.
     ///
     /// @param alloc_fn Function to allocate memory (size, align) -> ptr, or NULL
     /// @param dealloc_fn Function to deallocate memory (ptr, size, align), or NULL
