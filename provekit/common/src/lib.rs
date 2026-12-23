@@ -9,6 +9,7 @@ mod interner;
 pub mod joint_claims;
 pub mod joint_covector;
 mod logging;
+pub mod ntt;
 pub mod prefix_covector;
 pub mod public_inputs;
 mod r1cs;

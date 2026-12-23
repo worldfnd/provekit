@@ -4557,6 +4557,7 @@ dependencies = [
  "ark-ff",
  "ark-serialize",
  "blake3",
+ "ntt",
  "provekit-common",
  "provekit-spongefish",
  "sha2 0.10.9",

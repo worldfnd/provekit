@@ -1,12 +1,14 @@
+pub use provekit_common::ntt::interleaved_encode as interleaved_encode_fr;
 use {
     ark_bn254::Fr,
-    ark_ff::{AdditiveGroup, FftField, Field},
+    ark_ff::{FftField, Field},
     ntt::r29_interleaved::{ntt_nr_r29x4, to_r29x4},
+    provekit_common::ntt::polynomial_row,
     std::array,
     tracing::instrument,
     whir::{
-        algebra::ntt::{PolynomialSegment, Polynomials, ReedSolomon},
-        buffer::{Buffer, BufferOps},
+        algebra::ntt::{Polynomials, ReedSolomon},
+        buffer::Buffer,
     },
 };
 
@@ -138,61 +140,17 @@ pub fn interleaved_encode_r29(
     Buffer::from(ntt_nr_r29x4(blocks, codeword_length, num_cosets))
 }
 
-/// Coefficients of one logical polynomial within a segment.
-fn polynomial_row<'a>(segment: &PolynomialSegment<'a, Fr>, polynomial: usize) -> &'a [Fr] {
-    let rows_per_buffer = segment.rows_per_buffer();
-    let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-    let start = (polynomial % rows_per_buffer) * segment.row_width();
-    &buffer[start..start + segment.row_width()]
-}
-
-/// The `Fr` encode for [`RSFr::interleaved_encode`]: transposes the
-/// coefficients into the first coset, copies it into the others and runs
-/// `ntt_nr`, one of the in-place `Fr` NTTs (`ntt_nr_ark`, `ntt_nr_b64`).
-pub fn interleaved_encode_fr(
-    polynomials: Polynomials<'_, Fr>,
-    codeword_length: usize,
-    num_cosets: usize,
-    ntt_nr: fn(&mut [Fr], usize, usize),
-) -> Buffer<Fr> {
-    let num_polynomials = polynomials.len();
-    if num_polynomials == 0 {
-        return Buffer::from(vec![]);
-    }
-    let coset_size = codeword_length / num_cosets;
-    let total_size = num_polynomials * codeword_length;
-
-    let mut result = vec![Fr::ZERO; total_size];
-    let mut column_offset = 0;
-    for segment in polynomials.segments() {
-        let row_width = segment.row_width();
-        for polynomial in 0..num_polynomials {
-            let row = polynomial_row(segment, polynomial);
-            for column in 0..row_width {
-                result[(column_offset + column) * num_polynomials + polynomial] = row[column];
-            }
-        }
-        column_offset += row_width;
-    }
-
-    let (first_coset, remaining_cosets) = result.split_at_mut(coset_size * num_polynomials);
-    for coset in remaining_cosets.chunks_exact_mut(first_coset.len()) {
-        coset.copy_from_slice(first_coset);
-    }
-
-    ntt_nr(&mut result, codeword_length, num_cosets);
-
-    Buffer::from(result)
-}
-
 #[cfg(test)]
 mod tests {
     use {
         super::*,
-        ark_ff::{BigInt, PrimeField},
+        ark_ff::{AdditiveGroup, BigInt, PrimeField},
         ntt::{ark_interleaved::ntt_nr_ark, workload_size},
         proptest::{collection, prelude::*},
-        whir::algebra::ntt::NttEngine,
+        whir::{
+            algebra::ntt::{NttEngine, PolynomialSegment},
+            buffer::BufferOps,
+        },
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {
