@@ -51,3 +51,39 @@ impl Twiddle for Goldilocks<u64> {
 
 // Test interleaved_ntt_nr against
 // requires having twiddles
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{ntt_nr_goldilocks, Goldilocks},
+        crate::ntt::tests::{
+            interleaved_matches_separate, interleaving_strategy, roots_direct_vs_extended,
+        },
+        proptest::prelude::*,
+    };
+
+    /// Every `u64` is an element, also those that are not canonical.
+    fn goldilocks() -> impl Strategy<Value = Goldilocks<u64>> + Clone {
+        any::<u64>().prop_map(Goldilocks::new)
+    }
+
+    proptest! {
+        #[test]
+        fn goldilocks_interleaved(
+            (rows, columns, values) in interleaving_strategy(0_usize..20, goldilocks()),
+        ) {
+            interleaved_matches_separate(values.0, rows.get(), columns.get(), ntt_nr_goldilocks);
+        }
+    }
+
+    #[test]
+    // The interleaved test doesn't test size 0.
+    fn goldilocks_empty() {
+        ntt_nr_goldilocks(&mut [], 0, 1);
+    }
+
+    #[test]
+    fn goldilocks_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<Goldilocks<u64>>();
+    }
+}
