@@ -8,7 +8,7 @@ use {
     },
     std::{
         mem::size_of,
-        sync::{LazyLock, RwLock, RwLockReadGuard},
+        sync::{RwLock, RwLockReadGuard},
     },
 };
 
@@ -36,21 +36,11 @@ pub trait Twiddle: Copy + Send + Sync {
     fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self>;
 }
 
-impl Twiddle for Fr {
-    const LANES: usize = 1;
-
-    fn from_root(root: Fr) -> Self {
-        root
-    }
-
-    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {
-        twiddles.iter().map(move |&twiddle| twiddle * factor)
-    }
-}
-
 /// NTTEngine allows for reusing twiddle factors between computations
 pub struct NTTEngine<W>(Vec<W>);
 
+//> Generalize over Fr.
+//> in the process of preparing
 impl<W: Twiddle> NTTEngine<W> {
     /// Initialize an NTT Engine
     ///
@@ -134,10 +124,6 @@ impl<W: Twiddle> NTTEngine<W> {
         &self.0
     }
 }
-
-/// The `Fr` roots table, shared by the ark, b51 and b64 kernels.
-pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
-    LazyLock::new(|| RwLock::new(NTTEngine::new()));
 
 /// `engine`, first extended to the roots of `codeword_size` if it is
 /// smaller.
