@@ -8,13 +8,26 @@ license.workspace = true
 homepage.workspace = true
 repository.workspace = true
 
+[features]
+# Both fields by default, so that `cargo test -p ntt` and the Miri job cover
+# every kernel. The workspace dependency turns the defaults off: each backend
+# enables only its own field.
+default = ["bn254", "goldilocks"]
+bn254 = [
+  "dep:ark-bn254",
+  "dep:ark-ff",
+  "dep:bn254-multiplier",
+  "dep:bn254-multiplier-constants",
+]
+goldilocks = ["dep:provekit-whir"]
+
 [dependencies]
-ark-bn254.workspace = true
-ark-ff.workspace = true
+ark-bn254 = { workspace = true, optional = true }
+ark-ff = { workspace = true, optional = true }
 rayon.workspace = true
-bn254-multiplier.workspace = true
-bn254-multiplier-constants.workspace = true
-provekit-whir.workspace = true
+bn254-multiplier = { workspace = true, optional = true }
+bn254-multiplier-constants = { workspace = true, optional = true }
+provekit-whir = { workspace = true, optional = true }
 
 [dev-dependencies]
 divan.workspace = true
@@ -25,10 +38,17 @@ proptest.workspace = true
 
 workspace = true
 
+[[bin]]
+name = "ntt"
+path = "src/main.rs"
+required-features = ["bn254"]
+
 [[bench]]
 name = "ntt_engine"
 harness = false
+required-features = ["bn254"]
 
 [[bench]]
 name = "interleaved_ntt"
 harness = false
+required-features = ["bn254"]
