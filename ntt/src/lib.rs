@@ -1,31 +1,12 @@
 #![feature(vec_split_at_spare)]
 pub mod ntt;
-use ark_bn254::Fr;
 pub use ntt::*;
+#[cfg(feature = "bn254")]
 pub mod bn254;
+#[cfg(feature = "bn254")]
 pub use bn254::*;
+#[cfg(feature = "goldilocks")]
 pub mod goldilocks;
-
-/// The b51, b64 and r29 kernels work directly on the underlying representation
-/// of Fr. The underlying representation isn't part of the API therefore
-/// compile time checks are performed to validate that Fr is of the shape needed
-/// in the unsafe calls.
-const _: () = {
-    use {ark_ff::Field, bn254_multiplier_constants::U64_R};
-    let one = ark_bn254::Fr::ONE.0 .0;
-    let mut i = 0;
-    while i < 4 {
-        assert!(
-            one[i] == U64_R[i],
-            "ark's Fr representation changed: expected Montgomery form, R = 2^256, least \
-             significant limb first"
-        );
-        i += 1;
-    }
-
-    assert!(size_of::<Fr>() == size_of::<[u64; 4]>());
-    assert!(align_of::<Fr>() == align_of::<[u64; 4]>());
-};
 
 /// Generates an NTT for a given element type, twiddle type and butterfly
 /// kernels.
