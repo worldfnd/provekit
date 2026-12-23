@@ -3,7 +3,7 @@ use {
     ark_bn254::Fr,
     ark_ff::{FftField, Field},
     ntt::r29_interleaved::{ntt_nr_r29x4, to_r29x4},
-    provekit_common::ntt::polynomial_row,
+    provekit_common::ntt::{evaluation_points, num_cosets, polynomial_row},
     std::array,
     tracing::instrument,
     whir::{
@@ -31,20 +31,8 @@ impl ReedSolomon<Fr> for RSFr {
         codeword_length: usize,
         indices: &[usize],
     ) -> Vec<Fr> {
-        indices
-            .into_iter()
-            .map(|i| {
-                let bits = usize::BITS - (codeword_length - 1).leading_zeros();
-                let k = if bits == 0 {
-                    *i
-                } else {
-                    i.reverse_bits() >> (usize::BITS - bits)
-                };
-
-                let generator = self.generator(codeword_length);
-                generator.pow([k as u64])
-            })
-            .collect()
+        let generator = self.generator(codeword_length);
+        evaluation_points(codeword_length, indices, |k| generator.pow([k as u64]))
     }
 
     #[instrument(skip(self, polynomials), fields(
@@ -65,16 +53,12 @@ impl ReedSolomon<Fr> for RSFr {
         let polynomial_length = polynomials.polynomial_length();
         assert!(polynomial_length <= codeword_length);
 
-        let mut coset_size = self.next_order(polynomial_length).unwrap();
-        while codeword_length % coset_size != 0 {
-            coset_size = self.next_order(coset_size + 1).unwrap();
-        }
-        let num_cosets = codeword_length / coset_size;
+        let num_cosets = num_cosets(polynomial_length, codeword_length);
 
         // The single-buffer r29 encode on wasm with SIMD; arm64 uses its b64
         // kernel and every other target arkworks.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        if num_polynomials.is_multiple_of(4) && coset_size > 1 {
+        if num_polynomials.is_multiple_of(4) && num_cosets < codeword_length {
             return interleaved_encode_r29(polynomials, codeword_length, num_cosets);
         }
 

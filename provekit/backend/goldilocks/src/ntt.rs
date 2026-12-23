@@ -1,6 +1,6 @@
 use {
     ntt::goldilocks::{ntt_nr_goldilocks, Goldilocks},
-    provekit_common::ntt::interleaved_encode,
+    provekit_common::ntt::{evaluation_points, interleaved_encode, num_cosets},
     std::slice,
     whir::{
         algebra::{
@@ -56,20 +56,10 @@ impl<F: GoldilocksFamily> ReedSolomon<F> for RSGoldilocks {
         codeword_length: usize,
         indices: &[usize],
     ) -> Vec<F> {
-        assert!(codeword_length.is_power_of_two());
-        let bits = codeword_length.ilog2();
-        let generator = Goldilocks::root_of_unity(bits);
-        indices
-            .iter()
-            .map(|i| {
-                let k = if bits == 0 {
-                    *i
-                } else {
-                    i.reverse_bits() >> (usize::BITS - bits)
-                };
-                F::from(generator.pow(k as u64).reduce_fully())
-            })
-            .collect()
+        let generator = Goldilocks::root_of_unity(codeword_length.ilog2());
+        evaluation_points(codeword_length, indices, |k| {
+            F::from(generator.pow(k as u64).reduce_fully())
+        })
     }
 
     fn interleaved_encode(
@@ -80,11 +70,7 @@ impl<F: GoldilocksFamily> ReedSolomon<F> for RSGoldilocks {
         let polynomial_length = polynomials.polynomial_length();
         assert!(polynomial_length <= codeword_length);
 
-        // `codeword_length` is a power of two, so every smaller power of
-        // two divides it.
-        let coset_size = polynomial_length.next_power_of_two();
-        let num_cosets = codeword_length / coset_size;
-
+        let num_cosets = num_cosets(polynomial_length, codeword_length);
         interleaved_encode(
             polynomials,
             codeword_length,
