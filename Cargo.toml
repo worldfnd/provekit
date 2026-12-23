@@ -222,4 +222,4 @@ whir = { git = "https://github.com/worldfnd/whir.git", rev = "d2b16529d0a4fad4f5
 
 # keep whir for WHIR protocol
 # use provekit-whir only for goldilocks type
-provekit-whir = { git = "https://github.com/worldfnd/whir.git", rev = "e48ab16d40e52ed45f20643ef10017ee6211a47a", default-features = false }
+provekit-whir = { git = "https://github.com/worldfnd/whir.git", rev = "1da0ffeef085d96c7169d03a55049191907b04ac", default-features = false }
