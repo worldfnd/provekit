@@ -63,7 +63,7 @@ fn canonicalize_b51(values: &mut [[u64; 4]]) {
 mod tests {
     use {
         crate::{
-            ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51, ntt::tests::interleaved_ntt,
+            ark_interleaved::ntt_nr_ark, b51_interleaved::ntt_nr_b51, bn254::tests::interleaved_ntt,
         },
         proptest::prelude::*,
     };

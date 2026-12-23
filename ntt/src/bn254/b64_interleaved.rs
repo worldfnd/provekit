@@ -40,7 +40,7 @@ fn b64_last_kernel(even: &mut [u64; 4], odd: &mut [u64; 4], omega: &Fr) {
 mod tests {
     use {
         super::ntt_nr_b64,
-        crate::{ark_interleaved::ntt_nr_ark, ntt::tests::interleaved_ntt},
+        crate::{ark_interleaved::ntt_nr_ark, bn254::tests::interleaved_ntt},
         proptest::prelude::*,
     };
 

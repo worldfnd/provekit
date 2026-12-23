@@ -51,3 +51,68 @@ impl Twiddle for Fr {
 /// The `Fr` roots table, shared by the ark, b51 and b64 kernels.
 pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
     LazyLock::new(|| RwLock::new(NTTEngine::new()));
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use {
+        super::ark_interleaved::ntt_nr_ark,
+        crate::ntt::tests::{
+            interleaved_matches_separate, interleaving_strategy, roots_direct_vs_extended,
+            HiddenNTT,
+        },
+        ark_bn254::Fr,
+        ark_ff::BigInt,
+        proptest::{collection, prelude::*},
+    };
+
+    fn fr() -> impl Strategy<Value = Fr> + Clone {
+        proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
+    }
+
+    /// The inputs of an interleaved NTT, shared by the kernel tests, as
+    /// `(values, codeword_size, num_groups)`: `interleave` polynomials of
+    /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
+    /// cosets.
+    ///
+    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
+    /// run: the second needs at least 32 groups of more than `workload_size`
+    /// values.
+    pub(crate) fn interleaved_ntt(
+        interleave: impl Strategy<Value = usize>,
+    ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
+        interleave.prop_flat_map(|interleave| {
+            let max_log_codeword = 16 - interleave.next_power_of_two().ilog2() as usize;
+            (1..=max_log_codeword, 0_usize..=6).prop_flat_map(move |(log_codeword, log_groups)| {
+                let codeword_size = 1 << log_codeword;
+                // At least one layer: fewer groups than codeword elements.
+                let num_groups = 1 << log_groups.min(log_codeword - 1);
+                let len = interleave * codeword_size;
+                (
+                    collection::vec(fr(), len..=len).prop_map(HiddenNTT),
+                    Just(codeword_size),
+                    Just(num_groups),
+                )
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn ark_interleaved(
+            (rows, columns, values) in interleaving_strategy(0_usize..20, fr()),
+        ) {
+            interleaved_matches_separate(values.0, rows.get(), columns.get(), ntt_nr_ark);
+        }
+    }
+
+    #[test]
+    // The interleaved test doesn't test size 0.
+    fn ark_empty() {
+        ntt_nr_ark(&mut [], 0, 1);
+    }
+
+    #[test]
+    fn fr_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<Fr>();
+    }
+}
