@@ -219,3 +219,7 @@ spongefish = { package = "provekit-spongefish", version = "=0.2.0", features = [
 ] }
 spongefish-pow = { package = "provekit-spongefish-pow", version = "=0.2.0" }
 whir = { git = "https://github.com/worldfnd/whir.git", rev = "d2b16529d0a4fad4f53d088281e9062898d35f5b", features = ["tracing", "rs_in_order"] }
+
+# keep whir for WHIR protocol
+# use provekit-whir only for goldilocks type
+provekit-whir = { git = "https://github.com/worldfnd/whir.git", rev = "e48ab16d40e52ed45f20643ef10017ee6211a47a", default-features = false }
