@@ -1,13 +1,16 @@
+pub use whir::algebra::fields::Goldilocks;
 use {
-    crate::{define_ntt, Twiddle},
-    whir::algebra::fields::Goldilocks,
+    crate::{define_ntt, extend_roots_table, NTTEngine, Twiddle},
+    std::sync::{LazyLock, RwLock},
 };
 
-//> export interleaved_ntt_nr
-//? `define_ntt!` makes it `pub(crate)`, so it can't be `pub use`d. Which?
-//? (a) a `pub fn` wrapper with its own roots table, like `ntt_nr_ark`; its
-//? name? (b) a `pub fn` wrapper that takes the roots from the caller; its name?
-//? (c) `define_ntt!` generates `pub fn`, for every kernel
+static TWIDDLES: LazyLock<RwLock<NTTEngine<Goldilocks<u64>>>> =
+    LazyLock::new(|| RwLock::new(NTTEngine::new()));
+
+pub fn ntt_nr_goldilocks(values: &mut [Goldilocks<u64>], codeword_size: usize, num_groups: usize) {
+    let twiddles = extend_roots_table(&TWIDDLES, codeword_size);
+    interleaved_ntt_nr(twiddles.roots(), values, codeword_size, num_groups)
+}
 
 define_ntt!(
     interleaved_ntt_nr,
