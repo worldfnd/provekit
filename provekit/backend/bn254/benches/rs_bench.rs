@@ -4,6 +4,7 @@ use {
     divan::{black_box, Bencher},
     ntt::ark_interleaved::ntt_nr_ark,
     provekit_backend_bn254::{interleaved_encode_fr, interleaved_encode_r29},
+    provekit_common::ntt::num_cosets,
     whir::{
         algebra::ntt::{NttEngine, PolynomialSegment, Polynomials, ReedSolomon},
         buffer::{Buffer, BufferOps},
@@ -71,7 +72,7 @@ fn bench_encode(
             ];
             let polynomials = Polynomials::from_segments(&segments);
             let codeword_length = message_length * expansion;
-            let num_cosets = codeword_length / polynomials.polynomial_length().next_power_of_two();
+            let num_cosets = num_cosets(polynomials.polynomial_length(), codeword_length);
             black_box(encode(polynomials, codeword_length, num_cosets))
         });
 }

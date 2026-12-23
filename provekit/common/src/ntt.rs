@@ -14,6 +14,12 @@ pub fn polynomial_row<'a, F: Copy>(
     &buffer[start..start + segment.row_width()]
 }
 
+/// The number of cosets in a codeword: each coset holds the polynomial,
+/// zero-padded to a power of two.
+pub fn num_cosets(polynomial_length: usize, codeword_length: usize) -> usize {
+    codeword_length / polynomial_length.next_power_of_two()
+}
+
 /// The encode for `ReedSolomon::interleaved_encode`: transposes the
 /// coefficients into the first coset, copies it into the others and runs
 /// `ntt_nr`, an in-place NTT over `F`.
@@ -51,4 +57,28 @@ pub fn interleaved_encode<F: Copy + From<u64>>(
     ntt_nr(&mut result, codeword_length, num_cosets);
 
     Buffer::from(result)
+}
+
+/// The evaluation points of the codeword positions `indices` of
+/// [`interleaved_encode`]: position `i` holds the evaluation at `w^k`, with
+/// `k` the bit reversal of `i` and `w` of order `codeword_length`. `root(k)`
+/// is `w^k`.
+pub fn evaluation_points<F>(
+    codeword_length: usize,
+    indices: &[usize],
+    root: impl Fn(usize) -> F,
+) -> Vec<F> {
+    assert!(codeword_length.is_power_of_two());
+    let bits = codeword_length.ilog2();
+    indices
+        .iter()
+        .map(|i| {
+            let k = if bits == 0 {
+                *i
+            } else {
+                i.reverse_bits() >> (usize::BITS - bits)
+            };
+            root(k)
+        })
+        .collect()
 }
