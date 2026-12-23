@@ -63,8 +63,8 @@ static TWIDDLES: LazyLock<RwLock<NTTEngine<[u32; 9]>>> =
 impl Twiddle for [u32; 9] {
     const LANES: usize = 4;
 
-    fn from_root(root: Fr) -> Self {
-        let mut x = root;
+    fn root_of_unity(order: usize, exponent: usize) -> Self {
+        let mut x = <Fr as Twiddle>::root_of_unity(order, exponent);
         // Multiply by 2^5 by doubling (a constant factor, not a field
         // multiplication).
         for _ in 0..5 {

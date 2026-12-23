@@ -9,14 +9,17 @@ pub mod r29_interleaved;
 use {
     crate::{NTTEngine, Twiddle},
     ark_bn254::Fr,
+    ark_ff::{FftField, Field},
     std::sync::{LazyLock, RwLock},
 };
 
 impl Twiddle for Fr {
     const LANES: usize = 1;
 
-    fn from_root(root: Fr) -> Self {
-        root
+    fn root_of_unity(order: usize, exponent: usize) -> Self {
+        Fr::get_root_of_unity(order as u64)
+            .unwrap()
+            .pow([exponent as u64])
     }
 
     fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {

@@ -1,7 +1,7 @@
 use {
     crate::ark_interleaved::ntt_nr_ark,
     ark_bn254::Fr,
-    ark_ff::{FftField, Field},
+    ark_ff::Field,
     rayon::{
         iter::{IndexedParallelIterator, ParallelIterator},
         slice::{ParallelSlice, ParallelSliceMut},
@@ -21,6 +21,9 @@ pub const fn workload_size<T: Sized>() -> usize {
     CACHE_SIZE / size_of::<T>()
 }
 
+// Twiddle is a seem to make this design work. Might be possible to simplify
+// what makes it hard to work with?
+// what problems does it solve and what could be solved in a different way?
 /// A root of unity in the form an NTT kernel takes it as its twiddle: an
 /// entry of an [`NTTEngine`]'s roots table. [`Twiddle::mul`] takes
 /// [`Twiddle::LANES`] entries at once.
@@ -28,8 +31,9 @@ pub trait Twiddle: Copy + Send + Sync {
     /// How many entries [`Twiddle::mul`] takes at once.
     const LANES: usize;
 
-    /// The twiddle of `root`.
-    fn from_root(root: Fr) -> Self;
+    /// The twiddle of `w^exponent`, with `w` the primitive root of unity of
+    /// order `order`, a power of two.
+    fn root_of_unity(order: usize, exponent: usize) -> Self;
 
     /// The twiddles of the roots of `twiddles`, [`Twiddle::LANES`] entries,
     /// each times the root of `factor`.
@@ -39,14 +43,12 @@ pub trait Twiddle: Copy + Send + Sync {
 /// NTTEngine allows for reusing twiddle factors between computations
 pub struct NTTEngine<W>(Vec<W>);
 
-//> Generalize over Fr.
-//> in the process of preparing
 impl<W: Twiddle> NTTEngine<W> {
     /// Initialize an NTT Engine
     ///
     /// Note: new will initialize half a L1 cache size worth of twiddle factors
     pub fn new() -> Self {
-        let init = init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), None);
+        let init = init_roots_reverse_ordered(workload_size::<W>().next_power_of_two(), None);
         NTTEngine(init)
     }
 
@@ -56,7 +58,7 @@ impl<W: Twiddle> NTTEngine<W> {
     /// twiddle factors.
     pub fn with_order(order: usize) -> Self {
         let init =
-            init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), Some(order / 2));
+            init_roots_reverse_ordered(workload_size::<W>().next_power_of_two(), Some(order / 2));
         let mut engine = NTTEngine(init);
         engine.extend_roots_table(order);
         engine
@@ -85,7 +87,6 @@ impl<W: Twiddle> NTTEngine<W> {
             // makes this a power of two of at least 512.
             assert!(old_half_order % W::LANES == 0);
             let col_len = new_half_order / old_half_order;
-            let unity = Fr::get_root_of_unity(order as u64).unwrap();
             table.reserve_exact(new_half_order - old_half_order);
             let (init, uninit) = table.split_at_spare_mut();
 
@@ -98,7 +99,7 @@ impl<W: Twiddle> NTTEngine<W> {
                 .for_each(|(i, row)| {
                     // start counting from one as 0 is init above
                     let pow = reverse_bits(1 + i, col_len.trailing_zeros());
-                    let root = W::from_root(unity.pow([pow as u64]));
+                    let root = W::root_of_unity(order, pow);
                     row.par_chunks_exact_mut(W::LANES)
                         .zip(init.par_chunks_exact(W::LANES))
                         .for_each(|(out, twiddles)| {
@@ -187,22 +188,17 @@ pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
     match order / 2 {
         0 => vec![],
         // 1 is a separate case due to `1.trailing_zeros = 0` which reverse_bit requires >0
-        1 => vec![W::from_root(Fr::ONE)],
+        1 => vec![W::root_of_unity(order, 0)],
         n => {
             // Use provided capacity or default to n, ensuring it's at least n
             let actual_capacity = capacity.map_or(n, |cap| cap.max(n));
 
-            let root = Fr::get_root_of_unity(order as u64).unwrap();
-
             let mut roots = Vec::with_capacity(actual_capacity);
             let uninit = roots.spare_capacity_mut();
 
-            let mut omega_k = Fr::ONE;
-
             for index in 0..n {
                 let rev = reverse_bits(index, n.trailing_zeros());
-                uninit[rev].write(W::from_root(omega_k));
-                omega_k *= root;
+                uninit[rev].write(W::root_of_unity(order, index));
             }
 
             unsafe {
@@ -272,6 +268,7 @@ pub(crate) mod tests {
             fmt,
             num::{NonZero, NonZeroUsize},
         },
+        whir::algebra::fields::Goldilocks,
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {
@@ -479,6 +476,11 @@ pub(crate) mod tests {
     #[test]
     fn r29_roots_direct_vs_extended() {
         roots_direct_vs_extended::<[u32; 9]>();
+    }
+
+    #[test]
+    fn goldilocks_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<Goldilocks<u64>>();
     }
 
     proptest! {
