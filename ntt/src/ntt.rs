@@ -207,30 +207,14 @@ pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
     }
 }
 
-// Reorder the input in reverse bit order, allows to convert from normal order
-// to reverse order or vice versa
-fn reverse_order<T>(values: &mut [T], codeword_size: usize) {
-    assert!(codeword_size.is_power_of_two());
-    match codeword_size {
-        0 | 1 => (),
-        n => {
-            for index in 0..n {
-                let rev = reverse_bits(index, n.trailing_zeros());
-                if index < rev {
-                    values.swap(index, rev);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
+// The shared strategies and most tests are on `Fr`.
+#[cfg(all(test, feature = "bn254"))]
 pub(crate) mod tests {
     use {
-        super::{init_roots_reverse_ordered, reverse_order},
+        super::init_roots_reverse_ordered,
         crate::{
             ark_interleaved::ntt_nr_ark,
-            ntt::{intt_rn, NTTEngine, Twiddle},
+            ntt::{NTTEngine, Twiddle},
             r29_interleaved::{ntt_nr_r29x4, to_r29x4},
         },
         ark_bn254::Fr,
@@ -240,7 +224,6 @@ pub(crate) mod tests {
             fmt,
             num::{NonZero, NonZeroUsize},
         },
-        whir::algebra::fields::Goldilocks,
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {
@@ -432,30 +415,9 @@ pub(crate) mod tests {
         roots_direct_vs_extended::<[u32; 9]>();
     }
 
+    #[cfg(feature = "goldilocks")]
     #[test]
     fn goldilocks_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<Goldilocks<u64>>();
-    }
-
-    proptest! {
-        #[test]
-        fn round_trip_reverse_order(original in ntt(0_usize..10, any::<u32>())){
-            let mut v = original.clone();
-            let codeword_size = v.len();
-            reverse_order(&mut v,codeword_size);
-            reverse_order(&mut v,codeword_size);
-            prop_assert_eq!(original, v)
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn reverse_order_noop(original in ntt(0_usize..=1, any::<u32>())) {
-            let mut v = original.clone();
-            let codeword_size = v.len();
-            reverse_order(&mut v, codeword_size);
-            assert_eq!(original, v)
-        }
-
+        roots_direct_vs_extended::<crate::goldilocks::Goldilocks<u64>>();
     }
 }
