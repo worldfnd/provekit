@@ -207,28 +207,16 @@ pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
     }
 }
 
-// The shared strategies and most tests are on `Fr`.
-#[cfg(all(test, feature = "bn254"))]
+#[cfg(test)]
 pub(crate) mod tests {
     use {
-        super::init_roots_reverse_ordered,
-        crate::{
-            ark_interleaved::ntt_nr_ark,
-            ntt::{NTTEngine, Twiddle},
-            r29_interleaved::{ntt_nr_r29x4, to_r29x4},
-        },
-        ark_bn254::Fr,
-        ark_ff::BigInt,
+        super::{init_roots_reverse_ordered, NTTEngine, Twiddle},
         proptest::{collection, prelude::*},
         std::{
             fmt,
             num::{NonZero, NonZeroUsize},
         },
     };
-
-    fn fr() -> impl Strategy<Value = Fr> + Clone {
-        proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
-    }
 
     /// Generates a strategy for creating `NTT<T>` instances of length 2^k,
     /// where `k` is sampled from the provided `sizes` strategy.
@@ -272,33 +260,6 @@ pub(crate) mod tests {
         ntt(sizes, elem).prop_map(HiddenNTT)
     }
 
-    /// The inputs of an interleaved NTT, shared by the kernel tests, as
-    /// `(values, codeword_size, num_groups)`: `interleave` polynomials of
-    /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
-    /// cosets.
-    ///
-    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
-    /// run: the second needs at least 32 groups of more than `workload_size`
-    /// values.
-    pub(crate) fn interleaved_ntt(
-        interleave: impl Strategy<Value = usize>,
-    ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
-        interleave.prop_flat_map(|interleave| {
-            let max_log_codeword = 16 - interleave.next_power_of_two().ilog2() as usize;
-            (1..=max_log_codeword, 0_usize..=6).prop_flat_map(move |(log_codeword, log_groups)| {
-                let codeword_size = 1 << log_codeword;
-                // At least one layer: fewer groups than codeword elements.
-                let num_groups = 1 << log_groups.min(log_codeword - 1);
-                let len = interleave * codeword_size;
-                (
-                    collection::vec(fr(), len..=len).prop_map(HiddenNTT),
-                    Just(codeword_size),
-                    Just(num_groups),
-                )
-            })
-        })
-    }
-
     fn transpose<T: Copy>(matrix: &[T], rows: usize, columns: usize) -> Vec<T> {
         assert_eq!(matrix.len(), rows * columns);
         let mut v = Vec::with_capacity(matrix.len());
@@ -328,96 +289,59 @@ pub(crate) mod tests {
     /// Note: because this generator is build monadicly it doesn't easily find
     /// the smallest case. it helps to manually reduce max_k to get a
     /// smaller test case
-    fn interleaving_strategy(
+    pub(crate) fn interleaving_strategy<T: fmt::Debug>(
         k: impl Strategy<Value = usize>,
+        elem: impl Strategy<Value = T> + Clone,
     ) -> impl Strategy<
         Value = (
             // rows
             NonZero<usize>,
             // columns
             NonZero<usize>,
-            HiddenNTT<Fr>,
+            HiddenNTT<T>,
         ),
     > {
         fn constr(exp: usize) -> NonZero<usize> {
             NonZeroUsize::new(2_usize.pow(exp as u32)).unwrap()
         }
 
-        k.prop_flat_map(|len| {
+        k.prop_flat_map(move |len| {
+            let elem = elem.clone();
             (0..=len).prop_flat_map(move |column| {
                 (
                     Just(constr(len - column)),
                     Just(constr(column)),
-                    hidden_ntt(len..=len, fr()),
+                    hidden_ntt(len..=len, elem.clone()),
                 )
             })
         })
     }
 
-    proptest! {
-        #[test]
-        fn test_interleaved((rows, columns, ntt) in interleaving_strategy(0_usize..20)) {
-            let mut ntt = ntt.0;
-            let mut transposed = transpose(&ntt, rows.get(), columns.get());
-
-            for chunk in transposed.chunks_exact_mut(rows.get()){
-                let codeword_size = chunk.len();
-                ntt_nr_ark(chunk, codeword_size,1);
-            }
-
-            let double_transposed = transpose(&transposed, columns.get(), rows.get());
-
-            ntt_nr_ark(&mut ntt, rows.get(),1);
-            prop_assert!(double_transposed == ntt);
-
+    /// Transforming interleaved polynomials in place gives the same result as
+    /// transposing, transforming each polynomial on its own and transposing
+    /// back. `ntt_nr` takes `(values, codeword_size, num_groups)`.
+    pub(crate) fn interleaved_matches_separate<T: Copy + PartialEq>(
+        mut values: Vec<T>,
+        rows: usize,
+        columns: usize,
+        ntt_nr: impl Fn(&mut [T], usize, usize),
+    ) {
+        let mut transposed = transpose(&values, rows, columns);
+        for polynomial in transposed.chunks_exact_mut(rows) {
+            ntt_nr(polynomial, rows, 1);
         }
-    }
 
-    proptest! {
-        #[test]
-        fn r29_matches_ark(
-            (values, codeword_size, num_groups) in
-                interleaved_ntt((1_usize..=4).prop_map(|blocks| 4 * blocks)),
-        ) {
-            let blocks = values.0.chunks_exact(4)
-                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
-                .collect();
-            let packed = ntt_nr_r29x4(blocks, codeword_size, num_groups);
-            let mut ark = values.0;
-            ntt_nr_ark(&mut ark, codeword_size, num_groups);
-            prop_assert!(packed == ark);
-        }
-    }
-
-    #[test]
-    // The roundtrip test doesn't test size 0.
-    fn ntt_empty() {
-        let mut v = vec![];
-        ntt_nr_ark(&mut v, 0, 1);
+        ntt_nr(&mut values, rows, 1);
+        // Not assert_eq, which would print both NTTs.
+        assert!(transpose(&transposed, columns, rows) == values);
     }
 
     // Compare direct generation of the roots vs. extending from a base set of roots
-    fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
+    pub(crate) fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
         let order = 2_usize.pow(20);
         let roots: Vec<W> = init_roots_reverse_ordered(order, None);
         let engine = NTTEngine::<W>::with_order(order);
         assert_eq!(engine.0.len(), roots.len());
         assert_eq!(engine.0, roots)
-    }
-
-    #[test]
-    fn fr_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<Fr>();
-    }
-
-    #[test]
-    fn r29_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<[u32; 9]>();
-    }
-
-    #[cfg(feature = "goldilocks")]
-    #[test]
-    fn goldilocks_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<crate::goldilocks::Goldilocks<u64>>();
     }
 }
