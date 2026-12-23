@@ -13,6 +13,27 @@ use {
     std::sync::{LazyLock, RwLock},
 };
 
+/// The b51, b64 and r29 kernels work directly on the underlying representation
+/// of Fr. The underlying representation isn't part of the API therefore
+/// compile time checks are performed to validate that Fr is of the shape needed
+/// in the unsafe calls.
+const _: () = {
+    use {ark_bn254::Fr, ark_ff::Field, bn254_multiplier_constants::U64_R};
+    let one = Fr::ONE.0 .0;
+    let mut i = 0;
+    while i < 4 {
+        assert!(
+            one[i] == U64_R[i],
+            "ark's Fr representation changed: expected Montgomery form, R = 2^256, least \
+             significant limb first"
+        );
+        i += 1;
+    }
+
+    assert!(size_of::<Fr>() == size_of::<[u64; 4]>());
+    assert!(align_of::<Fr>() == align_of::<[u64; 4]>());
+};
+
 impl Twiddle for Fr {
     const LANES: usize = 1;
 
