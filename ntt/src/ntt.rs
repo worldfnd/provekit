@@ -1,7 +1,4 @@
 use {
-    crate::ark_interleaved::ntt_nr_ark,
-    ark_bn254::Fr,
-    ark_ff::Field,
     rayon::{
         iter::{IndexedParallelIterator, ParallelIterator},
         slice::{ParallelSlice, ParallelSliceMut},
@@ -148,7 +145,7 @@ pub fn extend_roots_table<W: Twiddle>(
     new_root
 }
 
-impl Default for NTTEngine<Fr> {
+impl<W: Twiddle> Default for NTTEngine<W> {
     fn default() -> Self {
         Self::new()
     }
@@ -222,31 +219,6 @@ fn reverse_order<T>(values: &mut [T], codeword_size: usize) {
                 if index < rev {
                     values.swap(index, rev);
                 }
-            }
-        }
-    }
-}
-
-/// Note: not specifically optimized
-pub fn intt_rn(input: &mut [Fr]) {
-    reverse_order(input, input.len());
-    intt_nr(input);
-    reverse_order(input, input.len());
-}
-
-// Inverse NTT
-fn intt_nr(values: &mut [Fr]) {
-    match values.len() {
-        0 => (),
-        n => {
-            // Reverse the input such that the roots act as inverse roots
-            values[1..].reverse();
-            ntt_nr_ark(values, n, 1);
-
-            let factor = Fr::ONE / Fr::from(n as u64);
-
-            for i in values.iter_mut() {
-                *i *= factor;
             }
         }
     }
@@ -344,24 +316,6 @@ pub(crate) mod tests {
         })
     }
 
-    proptest! {
-        #[test]
-        fn round_trip_ntt(original in hidden_ntt(0_usize..15, fr()))
-        {
-            let mut s = original.clone();
-
-            // Forward NTT
-            let codeword_size = s.0.len();
-            ntt_nr_ark(&mut s.0, codeword_size,1);
-
-            // Inverse NTT
-            intt_rn(&mut s.0);
-
-            prop_assert_eq!(original,s);
-        }
-    }
-
-    // TODO Replace by parallel alternative to speed up tests
     fn transpose<T: Copy>(matrix: &[T], rows: usize, columns: usize) -> Vec<T> {
         assert_eq!(matrix.len(), rows * columns);
         let mut v = Vec::with_capacity(matrix.len());
