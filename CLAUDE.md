@@ -27,31 +27,6 @@ NoirProof { public_inputs, whir_r1cs_proof }
 Accept / Reject
 ```
 
-### Crate Structure
-
-**Core proof system (Rust):**
-- `provekit/common` — Shared types: R1CS, SparseMatrix, Interner, PrefixCovector, WitnessBuilders, HashConfig, serialization
-- `provekit/r1cs-compiler` — Noir ACIR → R1CS compilation with optimizations (binop batching, range check batching, spread table caching)
-- `provekit/prover` — WHIR proving: witness solving, memory compression, commitment, sumcheck
-- `provekit/verifier` — WHIR verification: transcript replay, sumcheck check, public input binding
-
-**Cryptographic primitives:**
-- `skyscraper/core` — Custom BN254 hash engine with SIMD-accelerated field arithmetic (aarch64). Registered globally at startup.
-- `ntt` — Number Theoretic Transform for polynomial evaluation/interpolation. Supports interleaved polynomials.
-- `poseidon2` — Poseidon2 hash function (BN254-specific). Used in R1CS compilation for Poseidon2 black box calls.
-
-**Tooling:**
-- `tooling/cli` — Main CLI for prove/verify commands
-- `tooling/provekit-ffi` — C-compatible FFI bindings (iOS, Android, Python, Swift, Kotlin)
-- `tooling/provekit-gnark` — gnark integration for Go interop
-- `tooling/provekit-bench` — Benchmarking utilities
-- `tooling/verifier-server` — HTTP server combining Rust API + Go verifier
-
-**Go recursive verifier** (`recursive-verifier/`):
-- Takes WHIR proof and produces Groth16 proof for on-chain verification via gnark
-- CLI (`cmd/cli/`) and HTTP server (`cmd/server/`) modes
-- R1CS must match the WHIR proof being verified; PK/VK must be generated together
-
 ## Critical Invariants
 
 These invariants are critical for soundness. Violations can produce unsound proofs or verification failures.
@@ -86,56 +61,11 @@ provekit_common::register_ntt();  // Must be called once at startup
 ```
 Registers the WHIR ArkNtt and Skyscraper hash engine globally. Forgetting this causes runtime panics.
 
-## Key Types
-
-### R1CS
-```rust
-pub struct R1CS {
-    pub num_public_inputs: usize,
-    pub interner: Interner,       // Deduplicates field elements in matrices
-    pub a: SparseMatrix,          // Left constraint matrix
-    pub b: SparseMatrix,          // Middle constraint matrix
-    pub c: SparseMatrix,          // Right constraint matrix
-}
-```
-
-### SparseMatrix
-Uses delta-encoded column indices within rows (reduces serialized size ~30-50%). Key operations: `set()`, `iter_row()`, `transpose()`, `multiply()` (parallel via rayon).
-
-### PrefixCovector / OffsetCovector
-Memory-optimized covectors for zero-padded vectors. PrefixCovector stores only the non-zero prefix; OffsetCovector stores weights at an offset. Both implement `LinearForm` for MLE evaluation.
-
-### NoirProof
-```rust
-pub struct NoirProof {
-    pub public_inputs: PublicInputs,
-    pub whir_r1cs_proof: WhirR1CSProof,  // narg_string (raw bytes) + hints
-}
-```
-Serialized as postcard binary (`.np`) or JSON (`.json`). Hash config stored as 1-byte header.
-
-### WitnessBuilder
-~15+ variants: Constant, Sum, Product, Inverse, Challenge, DigitalDecomposition, SpiceWitnesses (RAM/ROM), LogUpInverse, BinOpLookupDenominator, etc. Each variant knows how to compute its witness value from prior witnesses.
-
-### HashConfig
-Runtime-selectable: Skyscraper (default, custom optimized), SHA256, Keccak, Blake3. Determines Merkle tree hash and Fiat-Shamir sponge.
-
 ## Build & Test
 
 ```bash
-# Rust (requires nightly)
-cargo fmt --all --check
-cargo clippy --all-targets --all-features --verbose
-cargo build --all-targets --all-features --verbose
-cargo test --no-fail-fast --all-features --verbose --lib --tests --bins
-cargo test --doc --all-features --verbose
 cargo doc --workspace --all-features --no-deps --document-private-items  # with RUSTDOCFLAGS="--cfg doc_cfg -D warnings"
-
-# Go (recursive-verifier/)
-cd recursive-verifier && go build ./... && go test -v -cover ./...
 ```
-
-Toolchain: Rust nightly (nightly-2026-03-04), edition 2021, rust-version 1.89. Go 1.24.
 
 CI runs on `ubuntu-24.04-arm`. End-to-end tests run on self-hosted ARM64 (`provekit-build`).
 
@@ -143,29 +73,13 @@ CI runs on `ubuntu-24.04-arm`. End-to-end tests run on self-hosted ARM64 (`prove
 
 ### Rust
 
-- **Formatting**: `cargo fmt`. CI enforces.
-- **Linting**: `cargo clippy` with workspace-level lints: `warn` on `perf`, `complexity`, `style`, `correctness`, `suspicious`. `deny` on `missing_safety_doc`.
-- **Error handling**: `anyhow::Result<T>` with `.context("description")`. Use `ensure!()` for invariant checks, `bail!()` for early returns. No `.unwrap()` or `.expect()` in library code — only in tests and CLI entry points.
+- **Error handling**: `anyhow::Result<T>` with `.context("description")`. Use `ensure!()` for invariant checks, `bail!()` for early returns. No `.unwrap()` or `.expect()` in library code — only in tests and CLI entry points. Existing library code still has some; don't copy them.
 - **Unsafe code**: All `unsafe` blocks must have `// SAFETY:` comment explaining the invariant. Avoid `unsafe` in proof system core (`provekit/*`) without team review.
-- **Documentation**: All `pub` items need `///` doc comments. CI runs `cargo doc -D warnings`.
+- **Documentation**: All `pub` items need `///` doc comments. No lint enforces this: CI's `cargo doc -D warnings` catches broken doc links, not missing docs.
 - **Tracing**: Use `#[instrument(skip_all)]` from `tracing` for function tracing. Do not log large objects.
 - **Parallelism**: Use `rayon` for data parallelism. Do not spawn raw threads.
 - **Dependencies**: Declare in root `Cargo.toml` `[workspace.dependencies]`, reference with `{ workspace = true }` in crate `Cargo.toml`.
-- **Testing**: `#[test_case]` for parameterized tests, `proptest`/`quickcheck` for property-based tests. Integration tests compile Noir programs end-to-end.
-
-### Go (recursive-verifier/)
-
-- `gofmt`, `go vet`, `golangci-lint` must pass.
-- `go mod tidy` must produce no diff.
-
-## FFI Safety Rules (`tooling/provekit-ffi`)
-
-- All `*const c_char` parameters must be valid null-terminated UTF-8.
-- `pk_init()` must be called exactly once before any prove/verify.
-- `pk_configure_memory()` must be called before `pk_init()` if using custom allocator.
-- All returned `PKBuf` must be freed exactly once via `pk_free_buf()`.
-- All FFI functions wrap Rust code with `catch_panic()` to prevent unwinding across the FFI boundary.
-- Dual allocator modes: callback-based (host delegates alloc/dealloc) or mmap-based (swap-to-disk).
+- **Testing**: `proptest` (not `quickcheck`) for roundtrips and algebraic identities, such as `encode_col_deltas`/`decode_col_deltas` or NTT forward/inverse, including in crates that don't use it yet. `#[test_case]` for parameterized tests. Integration tests compile Noir programs end-to-end.
 
 ## Serialization Compatibility
 
@@ -195,13 +109,11 @@ When reviewing PRs, check for:
 - **Unsafe code**: New `unsafe` blocks must have `// SAFETY:` comments. Prefer safe alternatives. Extra scrutiny for `skyscraper/` SIMD code.
 - **Error handling**: No `.unwrap()` in library code. Use `anyhow::Result` with `context()`/`ensure!()`/`bail!()`.
 - **Public API docs**: All new `pub` items need `///` doc comments.
-- **Test coverage**: New functionality must include tests. Bug fixes must include regression tests. Property-based tests (`proptest`/`quickcheck`) preferred for mathematical operations.
+- **Test coverage**: New functionality must include tests. Bug fixes must include regression tests. `proptest` preferred for mathematical operations.
 - **Workspace deps**: Dependencies must be in root `Cargo.toml` `[workspace.dependencies]`.
 - **Serialization**: Changes to serialized types (`NoirProof`, `R1CS`, `SparseMatrix`, `WhirR1CSProof`) must maintain backward compatibility or include migration.
 - **Performance**: Changes to hot paths (NTT, polynomial ops, sparse matrix multiply, sumcheck inner loop) must not regress performance. Use `#[instrument]` for tracing.
 - **FFI safety**: Changes to `provekit-ffi` must maintain panic safety (`catch_panic`), pointer validation, and `PKBuf` lifetime correctness.
-- **Clippy compliance**: All clippy warnings resolved. Workspace enforces `warn` on `perf`, `complexity`, `style`, `correctness`, `suspicious`.
-- **Formatting**: `cargo fmt` for Rust, `gofmt` for Go. No exceptions.
 
 ## PR Guidelines
 
