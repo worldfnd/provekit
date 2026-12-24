@@ -122,25 +122,6 @@ macro_rules! define_ntt {
 
             let mut elements_in_group = values.len() / num_groups;
 
-            while num_groups < 32
-                && 2 * num_groups < codeword_size
-                && elements_in_group > $crate::workload_size::<$T>()
-            {
-                values
-                    .chunks_exact_mut(elements_in_group)
-                    .enumerate()
-                    .for_each(|(k, group)| {
-                        let omega = reversed_ordered_roots[k];
-                        let (evens, odds) = group.split_at_mut(elements_in_group / 2);
-                        evens
-                            .par_iter_mut()
-                            .zip(odds)
-                            .for_each(|(even, odd)| $kernel(even, odd, &omega));
-                    });
-                elements_in_group /= 2;
-                num_groups *= 2;
-            }
-
             while 2 * num_groups < codeword_size
                 && elements_in_group > $crate::workload_size::<$T>()
             {
@@ -151,7 +132,7 @@ macro_rules! define_ntt {
                         let omega = reversed_ordered_roots[k];
                         let (evens, odds) = group.split_at_mut(elements_in_group / 2);
                         evens
-                            .iter_mut()
+                            .par_iter_mut()
                             .zip(odds)
                             .for_each(|(even, odd)| $kernel(even, odd, &omega));
                     });
