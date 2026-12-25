@@ -10,7 +10,6 @@ mod field_hash;
 mod frontend;
 #[cfg(all(feature = "witness-generation", not(target_arch = "wasm32")))]
 mod mavros_prove;
-mod ntt;
 mod poseidon2;
 mod prove;
 mod scheme;
@@ -27,9 +26,9 @@ pub use {
     compress::CompressedLayers,
     field::{Bn254Field, WhirConfig},
     frontend::{noir_to_native, NoirWitnessGenerator, PrintAbi},
-    ntt::{interleaved_encode_fr, interleaved_encode_r29, RSFr},
     prove::Prove,
     provekit_common::{ec_arith::ec_scalar_mul, ProvekitProof},
+    reed_solomon::bn254::reed_solomon::{interleaved_encode_fr, interleaved_encode_r29, RSFr},
     scheme::{
         MavrosColumnMap, MavrosProver, MavrosSchemeData, NoirProofScheme, NoirProver,
         NoirSchemeData, Prover, Verifier,
@@ -56,7 +55,7 @@ pub fn register() {
 
         #[cfg(feature = "provekit_ntt")]
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<FieldElement>> =
-            Arc::new(crate::ntt::RSFr);
+            Arc::new(reed_solomon::bn254::reed_solomon::RSFr);
 
         whir::algebra::ntt::NTT.insert(ntt);
 

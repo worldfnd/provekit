@@ -3774,21 +3774,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ntt"
-version = "0.1.0"
-dependencies = [
- "ark-bn254",
- "ark-ff",
- "ark-std",
- "bn254-multiplier",
- "bn254-multiplier-constants",
- "divan",
- "proptest",
- "provekit-whir",
- "rayon",
-]
-
-[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4524,14 +4509,12 @@ dependencies = [
  "ark-std",
  "blake3",
  "bn254_blackbox_solver",
- "divan",
  "itertools 0.14.0",
  "mavros-artifacts",
  "mavros-vm",
  "nargo",
  "noir_artifact_cli",
  "noirc_abi",
- "ntt",
  "poseidon2",
  "postcard",
  "proptest",
@@ -4541,6 +4524,7 @@ dependencies = [
  "provekit-spongefish-pow",
  "provekit-verifier",
  "rayon",
+ "reed-solomon",
  "serde",
  "sha2 0.10.9",
  "sha3",
@@ -4557,9 +4541,9 @@ dependencies = [
  "ark-ff",
  "ark-serialize",
  "blake3",
- "ntt",
  "provekit-common",
  "provekit-spongefish",
+ "reed-solomon",
  "sha2 0.10.9",
  "sha3",
  "whir",
@@ -5126,6 +5110,23 @@ dependencies = [
  "getrandom 0.2.17",
  "libredox",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "reed-solomon"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254",
+ "ark-ff",
+ "ark-std",
+ "bn254-multiplier",
+ "bn254-multiplier-constants",
+ "divan",
+ "proptest",
+ "provekit-whir",
+ "rayon",
+ "tracing",
+ "whir",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ use {
     ark_bn254::Fr,
     ark_ff::UniformRand,
     divan::{black_box, Bencher},
-    ntt::{
+    reed_solomon::{
         ark_interleaved::ntt_nr_ark,
         b51_interleaved::ntt_nr_b51,
         r29_interleaved::{ntt_nr_r29x4, to_r29x4},
@@ -61,7 +61,11 @@ fn b64(bencher: Bencher, case: &(usize, usize)) {
     bencher
         .with_inputs(|| make_values(codeword_log2, num_groups_log2))
         .bench_values(|mut values| {
-            ntt::b64_interleaved::ntt_nr_b64(black_box(&mut values), codeword_size, num_groups)
+            reed_solomon::b64_interleaved::ntt_nr_b64(
+                black_box(&mut values),
+                codeword_size,
+                num_groups,
+            )
         });
 }
 

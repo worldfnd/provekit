@@ -1,6 +1,6 @@
 use {
-    ntt::goldilocks::{ntt_nr_goldilocks, Goldilocks},
-    provekit_common::ntt::{evaluation_points, interleaved_encode, num_cosets},
+    super::ntt::{ntt_nr_goldilocks, Goldilocks},
+    crate::reed_solomon::{evaluation_points, interleaved_encode, num_cosets},
     std::slice,
     whir::{
         algebra::{

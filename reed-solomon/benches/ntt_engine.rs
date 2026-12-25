@@ -1,6 +1,6 @@
 use divan;
 /// Benchmarks for NTTEngine with divan
-use {ark_bn254::Fr, ntt::NTTEngine};
+use {ark_bn254::Fr, reed_solomon::NTTEngine};
 
 fn main() {
     // Initialize Rayon thread pool
