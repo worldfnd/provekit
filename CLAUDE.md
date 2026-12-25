@@ -55,12 +55,6 @@ Witness builders execute in layers. All builders depending on a `Challenge` must
 
 Misusing `prover_hint_ark` for a value that should be transcript-bound is a soundness vulnerability — a malicious prover can substitute arbitrary values without detection.
 
-### NTT/Hash Engine Registration
-```rust
-provekit_common::register_ntt();  // Must be called once at startup
-```
-Registers the WHIR ArkNtt and Skyscraper hash engine globally. Forgetting this causes runtime panics.
-
 ## Build & Test
 
 ```bash

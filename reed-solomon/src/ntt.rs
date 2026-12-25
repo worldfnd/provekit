@@ -18,9 +18,6 @@ pub const fn workload_size<T: Sized>() -> usize {
     CACHE_SIZE / size_of::<T>()
 }
 
-// Twiddle is a seem to make this design work. Might be possible to simplify
-// what makes it hard to work with?
-// what problems does it solve and what could be solved in a different way?
 /// A root of unity in the form an NTT kernel takes it as its twiddle: an
 /// entry of an [`NTTEngine`]'s roots table. [`Twiddle::mul`] takes
 /// [`Twiddle::LANES`] entries at once.
