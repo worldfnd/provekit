@@ -28,7 +28,7 @@ noirc_abi.workspace = true
 ark-bn254.workspace = true
 ark-ff.workspace = true
 ark-std.workspace = true
-ntt.workspace = true
+reed-solomon = { workspace = true, features = ["bn254"] }
 poseidon2.workspace = true
 skyscraper.workspace = true
 spongefish.workspace = true
@@ -56,12 +56,7 @@ mavros-vm.workspace = true
 mavros-artifacts.workspace = true
 
 [dev-dependencies]
-divan.workspace = true
 proptest.workspace = true
-
-[[bench]]
-name = "rs_bench"
-harness = false
 
 [lints]
 workspace = true

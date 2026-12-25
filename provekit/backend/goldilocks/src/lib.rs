@@ -19,10 +19,17 @@ pub fn register() {
     use std::sync::{Arc, Once};
     static INIT: Once = Once::new();
     INIT.call_once(|| {
+        // `GoldilocksField` commits in `Field64`, `GoldilocksEfField` in
+        // `Field64_3`. `Field64_2` is registered so that all three use the same
+        // engine.
+        let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64>> =
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
+        whir::algebra::ntt::NTT.insert(ntt);
+        let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64_2>> =
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
+        whir::algebra::ntt::NTT.insert(ntt);
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64_3>> =
-            Arc::new(whir::algebra::ntt::NttEngine::<
-                whir::algebra::fields::Field64_3,
-            >::new_from_fftfield());
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
         whir::algebra::ntt::NTT.insert(ntt);
     });
 }

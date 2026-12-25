@@ -6,9 +6,10 @@
 set -euo pipefail
 
 # Workspace-local crates the Goldilocks graph may contain (field-agnostic spine +
-# the backend itself). Every bn254-specific workspace crate is a local path dep,
+# the backend itself). `reed-solomon` is here because its bn254 kernels sit behind a feature
+# only the bn254 backend enables. Every bn254-specific workspace crate is a local path dep,
 # so any one leaking in trips this allowlist with zero list maintenance.
-ALLOWED_LOCAL='provekit-backend-goldilocks provekit-common provekit-prover provekit-verifier'
+ALLOWED_LOCAL='provekit-backend-goldilocks provekit-common provekit-prover provekit-verifier reed-solomon'
 
 # External bn254/256-bit families the allowlist can't see (crates.io / git deps):
 # curve stacks and the Noir/Mavros frontend. Defense-in-depth; extend as needed.

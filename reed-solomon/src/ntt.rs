@@ -1,14 +1,11 @@
 use {
-    crate::ark_interleaved::ntt_nr_ark,
-    ark_bn254::Fr,
-    ark_ff::{FftField, Field},
     rayon::{
         iter::{IndexedParallelIterator, ParallelIterator},
         slice::{ParallelSlice, ParallelSliceMut},
     },
     std::{
         mem::size_of,
-        sync::{LazyLock, RwLock, RwLockReadGuard},
+        sync::{RwLock, RwLockReadGuard},
     },
 };
 
@@ -28,24 +25,13 @@ pub trait Twiddle: Copy + Send + Sync {
     /// How many entries [`Twiddle::mul`] takes at once.
     const LANES: usize;
 
-    /// The twiddle of `root`.
-    fn from_root(root: Fr) -> Self;
+    /// The twiddle of `w^exponent`, with `w` the primitive root of unity of
+    /// order `order`, a power of two.
+    fn root_of_unity(order: usize, exponent: usize) -> Self;
 
     /// The twiddles of the roots of `twiddles`, [`Twiddle::LANES`] entries,
     /// each times the root of `factor`.
     fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self>;
-}
-
-impl Twiddle for Fr {
-    const LANES: usize = 1;
-
-    fn from_root(root: Fr) -> Self {
-        root
-    }
-
-    fn mul(twiddles: &[Self], factor: Self) -> impl IntoIterator<Item = Self> {
-        twiddles.iter().map(move |&twiddle| twiddle * factor)
-    }
 }
 
 /// NTTEngine allows for reusing twiddle factors between computations
@@ -56,7 +42,7 @@ impl<W: Twiddle> NTTEngine<W> {
     ///
     /// Note: new will initialize half a L1 cache size worth of twiddle factors
     pub fn new() -> Self {
-        let init = init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), None);
+        let init = init_roots_reverse_ordered(workload_size::<W>().next_power_of_two(), None);
         NTTEngine(init)
     }
 
@@ -66,7 +52,7 @@ impl<W: Twiddle> NTTEngine<W> {
     /// twiddle factors.
     pub fn with_order(order: usize) -> Self {
         let init =
-            init_roots_reverse_ordered(workload_size::<Fr>().next_power_of_two(), Some(order / 2));
+            init_roots_reverse_ordered(workload_size::<W>().next_power_of_two(), Some(order / 2));
         let mut engine = NTTEngine(init);
         engine.extend_roots_table(order);
         engine
@@ -95,7 +81,6 @@ impl<W: Twiddle> NTTEngine<W> {
             // makes this a power of two of at least 512.
             assert!(old_half_order % W::LANES == 0);
             let col_len = new_half_order / old_half_order;
-            let unity = Fr::get_root_of_unity(order as u64).unwrap();
             table.reserve_exact(new_half_order - old_half_order);
             let (init, uninit) = table.split_at_spare_mut();
 
@@ -108,7 +93,7 @@ impl<W: Twiddle> NTTEngine<W> {
                 .for_each(|(i, row)| {
                     // start counting from one as 0 is init above
                     let pow = reverse_bits(1 + i, col_len.trailing_zeros());
-                    let root = W::from_root(unity.pow([pow as u64]));
+                    let root = W::root_of_unity(order, pow);
                     row.par_chunks_exact_mut(W::LANES)
                         .zip(init.par_chunks_exact(W::LANES))
                         .for_each(|(out, twiddles)| {
@@ -135,10 +120,6 @@ impl<W: Twiddle> NTTEngine<W> {
     }
 }
 
-/// The `Fr` roots table, shared by the ark, b51 and b64 kernels.
-pub(crate) static ENGINE: LazyLock<RwLock<NTTEngine<Fr>>> =
-    LazyLock::new(|| RwLock::new(NTTEngine::new()));
-
 /// `engine`, first extended to the roots of `codeword_size` if it is
 /// smaller.
 pub fn extend_roots_table<W: Twiddle>(
@@ -161,7 +142,7 @@ pub fn extend_roots_table<W: Twiddle>(
     new_root
 }
 
-impl Default for NTTEngine<Fr> {
+impl<W: Twiddle> Default for NTTEngine<W> {
     fn default() -> Self {
         Self::new()
     }
@@ -201,22 +182,17 @@ pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
     match order / 2 {
         0 => vec![],
         // 1 is a separate case due to `1.trailing_zeros = 0` which reverse_bit requires >0
-        1 => vec![W::from_root(Fr::ONE)],
+        1 => vec![W::root_of_unity(order, 0)],
         n => {
             // Use provided capacity or default to n, ensuring it's at least n
             let actual_capacity = capacity.map_or(n, |cap| cap.max(n));
 
-            let root = Fr::get_root_of_unity(order as u64).unwrap();
-
             let mut roots = Vec::with_capacity(actual_capacity);
             let uninit = roots.spare_capacity_mut();
 
-            let mut omega_k = Fr::ONE;
-
             for index in 0..n {
                 let rev = reverse_bits(index, n.trailing_zeros());
-                uninit[rev].write(W::from_root(omega_k));
-                omega_k *= root;
+                uninit[rev].write(W::root_of_unity(order, index));
             }
 
             unsafe {
@@ -228,69 +204,16 @@ pub(crate) fn init_roots_reverse_ordered<W: Twiddle>(
     }
 }
 
-// Reorder the input in reverse bit order, allows to convert from normal order
-// to reverse order or vice versa
-fn reverse_order<T>(values: &mut [T], codeword_size: usize) {
-    assert!(codeword_size.is_power_of_two());
-    match codeword_size {
-        0 | 1 => (),
-        n => {
-            for index in 0..n {
-                let rev = reverse_bits(index, n.trailing_zeros());
-                if index < rev {
-                    values.swap(index, rev);
-                }
-            }
-        }
-    }
-}
-
-/// Note: not specifically optimized
-pub fn intt_rn(input: &mut [Fr]) {
-    reverse_order(input, input.len());
-    intt_nr(input);
-    reverse_order(input, input.len());
-}
-
-// Inverse NTT
-fn intt_nr(values: &mut [Fr]) {
-    match values.len() {
-        0 => (),
-        n => {
-            // Reverse the input such that the roots act as inverse roots
-            values[1..].reverse();
-            ntt_nr_ark(values, n, 1);
-
-            let factor = Fr::ONE / Fr::from(n as u64);
-
-            for i in values.iter_mut() {
-                *i *= factor;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use {
-        super::{init_roots_reverse_ordered, reverse_order},
-        crate::{
-            ark_interleaved::ntt_nr_ark,
-            ntt::{intt_rn, NTTEngine, Twiddle},
-            r29_interleaved::{ntt_nr_r29x4, to_r29x4},
-        },
-        ark_bn254::Fr,
-        ark_ff::BigInt,
+        super::{init_roots_reverse_ordered, NTTEngine, Twiddle},
         proptest::{collection, prelude::*},
         std::{
             fmt,
             num::{NonZero, NonZeroUsize},
         },
     };
-
-    fn fr() -> impl Strategy<Value = Fr> + Clone {
-        proptest::array::uniform4(0u64..).prop_map(|val| Fr::new(BigInt(val)))
-    }
 
     /// Generates a strategy for creating `NTT<T>` instances of length 2^k,
     /// where `k` is sampled from the provided `sizes` strategy.
@@ -334,51 +257,6 @@ pub(crate) mod tests {
         ntt(sizes, elem).prop_map(HiddenNTT)
     }
 
-    /// The inputs of an interleaved NTT, shared by the kernel tests, as
-    /// `(values, codeword_size, num_groups)`: `interleave` polynomials of
-    /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
-    /// cosets.
-    ///
-    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
-    /// run: the second needs at least 32 groups of more than `workload_size`
-    /// values.
-    pub(crate) fn interleaved_ntt(
-        interleave: impl Strategy<Value = usize>,
-    ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
-        interleave.prop_flat_map(|interleave| {
-            let max_log_codeword = 16 - interleave.next_power_of_two().ilog2() as usize;
-            (1..=max_log_codeword, 0_usize..=6).prop_flat_map(move |(log_codeword, log_groups)| {
-                let codeword_size = 1 << log_codeword;
-                // At least one layer: fewer groups than codeword elements.
-                let num_groups = 1 << log_groups.min(log_codeword - 1);
-                let len = interleave * codeword_size;
-                (
-                    collection::vec(fr(), len..=len).prop_map(HiddenNTT),
-                    Just(codeword_size),
-                    Just(num_groups),
-                )
-            })
-        })
-    }
-
-    proptest! {
-        #[test]
-        fn round_trip_ntt(original in hidden_ntt(0_usize..15, fr()))
-        {
-            let mut s = original.clone();
-
-            // Forward NTT
-            let codeword_size = s.0.len();
-            ntt_nr_ark(&mut s.0, codeword_size,1);
-
-            // Inverse NTT
-            intt_rn(&mut s.0);
-
-            prop_assert_eq!(original,s);
-        }
-    }
-
-    // TODO Replace by parallel alternative to speed up tests
     fn transpose<T: Copy>(matrix: &[T], rows: usize, columns: usize) -> Vec<T> {
         assert_eq!(matrix.len(), rows * columns);
         let mut v = Vec::with_capacity(matrix.len());
@@ -408,112 +286,59 @@ pub(crate) mod tests {
     /// Note: because this generator is build monadicly it doesn't easily find
     /// the smallest case. it helps to manually reduce max_k to get a
     /// smaller test case
-    fn interleaving_strategy(
+    pub(crate) fn interleaving_strategy<T: fmt::Debug>(
         k: impl Strategy<Value = usize>,
+        elem: impl Strategy<Value = T> + Clone,
     ) -> impl Strategy<
         Value = (
             // rows
             NonZero<usize>,
             // columns
             NonZero<usize>,
-            HiddenNTT<Fr>,
+            HiddenNTT<T>,
         ),
     > {
         fn constr(exp: usize) -> NonZero<usize> {
             NonZeroUsize::new(2_usize.pow(exp as u32)).unwrap()
         }
 
-        k.prop_flat_map(|len| {
+        k.prop_flat_map(move |len| {
+            let elem = elem.clone();
             (0..=len).prop_flat_map(move |column| {
                 (
                     Just(constr(len - column)),
                     Just(constr(column)),
-                    hidden_ntt(len..=len, fr()),
+                    hidden_ntt(len..=len, elem.clone()),
                 )
             })
         })
     }
 
-    proptest! {
-        #[test]
-        fn test_interleaved((rows, columns, ntt) in interleaving_strategy(0_usize..20)) {
-            let mut ntt = ntt.0;
-            let mut transposed = transpose(&ntt, rows.get(), columns.get());
-
-            for chunk in transposed.chunks_exact_mut(rows.get()){
-                let codeword_size = chunk.len();
-                ntt_nr_ark(chunk, codeword_size,1);
-            }
-
-            let double_transposed = transpose(&transposed, columns.get(), rows.get());
-
-            ntt_nr_ark(&mut ntt, rows.get(),1);
-            prop_assert!(double_transposed == ntt);
-
+    /// Transforming interleaved polynomials in place gives the same result as
+    /// transposing, transforming each polynomial on its own and transposing
+    /// back. `ntt_nr` takes `(values, codeword_size, num_groups)`.
+    pub(crate) fn interleaved_matches_separate<T: Copy + PartialEq>(
+        mut values: Vec<T>,
+        rows: usize,
+        columns: usize,
+        ntt_nr: impl Fn(&mut [T], usize, usize),
+    ) {
+        let mut transposed = transpose(&values, rows, columns);
+        for polynomial in transposed.chunks_exact_mut(rows) {
+            ntt_nr(polynomial, rows, 1);
         }
-    }
 
-    proptest! {
-        #[test]
-        fn r29_matches_ark(
-            (values, codeword_size, num_groups) in
-                interleaved_ntt((1_usize..=4).prop_map(|blocks| 4 * blocks)),
-        ) {
-            let blocks = values.0.chunks_exact(4)
-                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
-                .collect();
-            let packed = ntt_nr_r29x4(blocks, codeword_size, num_groups);
-            let mut ark = values.0;
-            ntt_nr_ark(&mut ark, codeword_size, num_groups);
-            prop_assert!(packed == ark);
-        }
-    }
-
-    #[test]
-    // The roundtrip test doesn't test size 0.
-    fn ntt_empty() {
-        let mut v = vec![];
-        ntt_nr_ark(&mut v, 0, 1);
+        ntt_nr(&mut values, rows, 1);
+        // Not assert_eq, which would print both NTTs.
+        assert!(transpose(&transposed, columns, rows) == values);
     }
 
     // Compare direct generation of the roots vs. extending from a base set of roots
-    fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
+    pub(crate) fn roots_direct_vs_extended<W: Twiddle + PartialEq + fmt::Debug>() {
         let order = 2_usize.pow(20);
         let roots: Vec<W> = init_roots_reverse_ordered(order, None);
         let engine = NTTEngine::<W>::with_order(order);
         assert_eq!(engine.0.len(), roots.len());
         assert_eq!(engine.0, roots)
-    }
-
-    #[test]
-    fn fr_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<Fr>();
-    }
-
-    #[test]
-    fn r29_roots_direct_vs_extended() {
-        roots_direct_vs_extended::<[u32; 9]>();
-    }
-
-    proptest! {
-        #[test]
-        fn round_trip_reverse_order(original in ntt(0_usize..10, any::<u32>())){
-            let mut v = original.clone();
-            let codeword_size = v.len();
-            reverse_order(&mut v,codeword_size);
-            reverse_order(&mut v,codeword_size);
-            prop_assert_eq!(original, v)
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn reverse_order_noop(original in ntt(0_usize..=1, any::<u32>())) {
-            let mut v = original.clone();
-            let codeword_size = v.len();
-            reverse_order(&mut v, codeword_size);
-            assert_eq!(original, v)
-        }
-
     }
 }

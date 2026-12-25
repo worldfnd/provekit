@@ -1,12 +1,16 @@
+pub use crate::reed_solomon::interleaved_encode as interleaved_encode_fr;
 use {
+    crate::{
+        r29_interleaved::{ntt_nr_r29x4, to_r29x4},
+        reed_solomon::{evaluation_points, num_cosets, polynomial_row},
+    },
     ark_bn254::Fr,
-    ark_ff::{AdditiveGroup, FftField, Field},
-    ntt::r29_interleaved::{ntt_nr_r29x4, to_r29x4},
+    ark_ff::{FftField, Field},
     std::array,
     tracing::instrument,
     whir::{
-        algebra::ntt::{PolynomialSegment, Polynomials, ReedSolomon},
-        buffer::{Buffer, BufferOps},
+        algebra::ntt::{Polynomials, ReedSolomon},
+        buffer::Buffer,
     },
 };
 
@@ -29,20 +33,8 @@ impl ReedSolomon<Fr> for RSFr {
         codeword_length: usize,
         indices: &[usize],
     ) -> Vec<Fr> {
-        indices
-            .into_iter()
-            .map(|i| {
-                let bits = usize::BITS - (codeword_length - 1).leading_zeros();
-                let k = if bits == 0 {
-                    *i
-                } else {
-                    i.reverse_bits() >> (usize::BITS - bits)
-                };
-
-                let generator = self.generator(codeword_length);
-                generator.pow([k as u64])
-            })
-            .collect()
+        let generator = self.generator(codeword_length);
+        evaluation_points(codeword_length, indices, |k| generator.pow([k as u64]))
     }
 
     #[instrument(skip(self, polynomials), fields(
@@ -63,23 +55,19 @@ impl ReedSolomon<Fr> for RSFr {
         let polynomial_length = polynomials.polynomial_length();
         assert!(polynomial_length <= codeword_length);
 
-        let mut coset_size = self.next_order(polynomial_length).unwrap();
-        while codeword_length % coset_size != 0 {
-            coset_size = self.next_order(coset_size + 1).unwrap();
-        }
-        let num_cosets = codeword_length / coset_size;
+        let num_cosets = num_cosets(polynomial_length, codeword_length);
 
         // The single-buffer r29 encode on wasm with SIMD; arm64 uses its b64
         // kernel and every other target arkworks.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        if num_polynomials.is_multiple_of(4) && coset_size > 1 {
+        if num_polynomials.is_multiple_of(4) && num_cosets < codeword_length {
             return interleaved_encode_r29(polynomials, codeword_length, num_cosets);
         }
 
         #[cfg(target_arch = "aarch64")]
-        let ntt_nr = ntt::b64_interleaved::ntt_nr_b64;
+        let ntt_nr = crate::b64_interleaved::ntt_nr_b64;
         #[cfg(not(target_arch = "aarch64"))]
-        let ntt_nr = ntt::ark_interleaved::ntt_nr_ark;
+        let ntt_nr = crate::ark_interleaved::ntt_nr_ark;
         interleaved_encode_fr(polynomials, codeword_length, num_cosets, ntt_nr)
     }
 
@@ -138,61 +126,17 @@ pub fn interleaved_encode_r29(
     Buffer::from(ntt_nr_r29x4(blocks, codeword_length, num_cosets))
 }
 
-/// Coefficients of one logical polynomial within a segment.
-fn polynomial_row<'a>(segment: &PolynomialSegment<'a, Fr>, polynomial: usize) -> &'a [Fr] {
-    let rows_per_buffer = segment.rows_per_buffer();
-    let buffer = segment.buffer(polynomial / rows_per_buffer).to_slice();
-    let start = (polynomial % rows_per_buffer) * segment.row_width();
-    &buffer[start..start + segment.row_width()]
-}
-
-/// The `Fr` encode for [`RSFr::interleaved_encode`]: transposes the
-/// coefficients into the first coset, copies it into the others and runs
-/// `ntt_nr`, one of the in-place `Fr` NTTs (`ntt_nr_ark`, `ntt_nr_b64`).
-pub fn interleaved_encode_fr(
-    polynomials: Polynomials<'_, Fr>,
-    codeword_length: usize,
-    num_cosets: usize,
-    ntt_nr: fn(&mut [Fr], usize, usize),
-) -> Buffer<Fr> {
-    let num_polynomials = polynomials.len();
-    if num_polynomials == 0 {
-        return Buffer::from(vec![]);
-    }
-    let coset_size = codeword_length / num_cosets;
-    let total_size = num_polynomials * codeword_length;
-
-    let mut result = vec![Fr::ZERO; total_size];
-    let mut column_offset = 0;
-    for segment in polynomials.segments() {
-        let row_width = segment.row_width();
-        for polynomial in 0..num_polynomials {
-            let row = polynomial_row(segment, polynomial);
-            for column in 0..row_width {
-                result[(column_offset + column) * num_polynomials + polynomial] = row[column];
-            }
-        }
-        column_offset += row_width;
-    }
-
-    let (first_coset, remaining_cosets) = result.split_at_mut(coset_size * num_polynomials);
-    for coset in remaining_cosets.chunks_exact_mut(first_coset.len()) {
-        coset.copy_from_slice(first_coset);
-    }
-
-    ntt_nr(&mut result, codeword_length, num_cosets);
-
-    Buffer::from(result)
-}
-
 #[cfg(test)]
 mod tests {
     use {
         super::*,
-        ark_ff::{BigInt, PrimeField},
-        ntt::{ark_interleaved::ntt_nr_ark, workload_size},
+        crate::{ark_interleaved::ntt_nr_ark, workload_size},
+        ark_ff::{AdditiveGroup, BigInt, PrimeField},
         proptest::{collection, prelude::*},
-        whir::algebra::ntt::NttEngine,
+        whir::{
+            algebra::ntt::{NttEngine, PolynomialSegment},
+            buffer::BufferOps,
+        },
     };
 
     fn fr() -> impl Strategy<Value = Fr> + Clone {

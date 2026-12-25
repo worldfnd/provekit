@@ -63,8 +63,8 @@ static TWIDDLES: LazyLock<RwLock<NTTEngine<[u32; 9]>>> =
 impl Twiddle for [u32; 9] {
     const LANES: usize = 4;
 
-    fn from_root(root: Fr) -> Self {
-        let mut x = root;
+    fn root_of_unity(order: usize, exponent: usize) -> Self {
+        let mut x = <Fr as Twiddle>::root_of_unity(order, exponent);
         // Multiply by 2^5 by doubling (a constant factor, not a field
         // multiplication).
         for _ in 0..5 {
@@ -191,5 +191,38 @@ mod miri {
         let ark_roots: Vec<Fr> = init_roots_reverse_ordered(codeword_size, None);
         ark_interleaved::interleaved_ntt_nr(&ark_roots, &mut ark, codeword_size, num_groups);
         assert_eq!(packed, ark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{ntt_nr_r29x4, to_r29x4},
+        crate::{
+            ark_interleaved::ntt_nr_ark, bn254::tests::interleaved_ntt,
+            ntt::tests::roots_direct_vs_extended,
+        },
+        proptest::prelude::*,
+    };
+
+    proptest! {
+        #[test]
+        fn r29_matches_ark(
+            (values, codeword_size, num_groups) in
+                interleaved_ntt((1_usize..=4).prop_map(|blocks| 4 * blocks)),
+        ) {
+            let blocks = values.0.chunks_exact(4)
+                .map(|c| to_r29x4(core::array::from_fn(|lane| c[lane].0 .0)))
+                .collect();
+            let packed = ntt_nr_r29x4(blocks, codeword_size, num_groups);
+            let mut ark = values.0;
+            ntt_nr_ark(&mut ark, codeword_size, num_groups);
+            prop_assert!(packed == ark);
+        }
+    }
+
+    #[test]
+    fn r29_roots_direct_vs_extended() {
+        roots_direct_vs_extended::<[u32; 9]>();
     }
 }

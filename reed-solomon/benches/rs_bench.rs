@@ -2,8 +2,11 @@ use {
     ark_bn254::Fr,
     ark_ff::UniformRand,
     divan::{black_box, Bencher},
-    ntt::ark_interleaved::ntt_nr_ark,
-    provekit_backend_bn254::{interleaved_encode_fr, interleaved_encode_r29},
+    reed_solomon::{
+        ark_interleaved::ntt_nr_ark,
+        bn254::reed_solomon::{interleaved_encode_fr, interleaved_encode_r29},
+        reed_solomon::num_cosets,
+    },
     whir::{
         algebra::ntt::{NttEngine, PolynomialSegment, Polynomials, ReedSolomon},
         buffer::{Buffer, BufferOps},
@@ -51,7 +54,7 @@ fn make_mask(num_messages: usize) -> Buffer<Fr> {
 /// Times `encode` on the case's polynomials, given the codeword length and
 /// the number of cosets that [`RSFr`]'s `interleaved_encode` would pick.
 ///
-/// [`RSFr`]: provekit_backend_bn254::RSFr
+/// [`RSFr`]: reed_solomon::bn254::reed_solomon::RSFr
 fn bench_encode(
     bencher: Bencher,
     case: &(usize, usize, usize),
@@ -71,7 +74,7 @@ fn bench_encode(
             ];
             let polynomials = Polynomials::from_segments(&segments);
             let codeword_length = message_length * expansion;
-            let num_cosets = codeword_length / polynomials.polynomial_length().next_power_of_two();
+            let num_cosets = num_cosets(polynomials.polynomial_length(), codeword_length);
             black_box(encode(polynomials, codeword_length, num_cosets))
         });
 }
@@ -91,7 +94,7 @@ fn b64(bencher: Bencher, case: &(usize, usize, usize)) {
             polynomials,
             codeword_length,
             num_cosets,
-            ntt::b64_interleaved::ntt_nr_b64,
+            reed_solomon::b64_interleaved::ntt_nr_b64,
         )
     });
 }
