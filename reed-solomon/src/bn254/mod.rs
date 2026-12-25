@@ -5,6 +5,7 @@ pub mod b51_interleaved;
 #[cfg(target_arch = "aarch64")]
 pub mod b64_interleaved;
 pub mod r29_interleaved;
+pub mod reed_solomon;
 
 use {
     crate::{NTTEngine, Twiddle},

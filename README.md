@@ -107,7 +107,7 @@ Swift, Kotlin, troubleshooting, and deployment checklists, see
 | FFI | `tooling/provekit-ffi/` | `provekit-ffi` | C ABI bindings for Swift/iOS, Kotlin/Android, Python, JavaScript, and other FFI hosts |
 | Gnark export | `tooling/provekit-gnark/` | `provekit-gnark` | Rust-side export/config bridge for recursive verification artifacts |
 | Verifier server | `tooling/verifier-server/` | `verifier-server` | HTTP server that orchestrates Rust proof handling and Go verifier execution |
-| NTT | `ntt/` | `ntt` | Number Theoretic Transform implementation used by polynomial evaluation paths |
+| Reed-Solomon | `reed-solomon/` | `reed-solomon` | Reed–Solomon encoding for WHIR commitments and the NTTs behind it, for BN254 and Goldilocks |
 | Hash engine | [`skyscraper/`](skyscraper/) | first-party Skyscraper crates | BN254 hash implementation used by the Skyscraper hash configuration |
 | Recursive verifier | `recursive-verifier/` | Go module | Go + gnark verifier wrapper for Groth16 recursion |
 | Examples | `noir-examples/` | Noir packages | Noir example circuits and R1CS compiler test programs |

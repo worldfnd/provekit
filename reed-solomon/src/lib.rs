@@ -3,6 +3,7 @@ pub mod ntt;
 pub use ntt::*;
 #[cfg(feature = "bn254")]
 pub mod bn254;
+pub mod reed_solomon;
 #[cfg(feature = "bn254")]
 pub use bn254::*;
 #[cfg(feature = "goldilocks")]

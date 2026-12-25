@@ -21,7 +21,7 @@ members = [
   "tooling/provekit-gnark",
   "tooling/provekit-wasm",
   "tooling/verifier-server",
-  "ntt",
+  "reed-solomon",
   "provekit/spark",
   "poseidon2",
   "playground/passport-input-gen",
@@ -98,7 +98,7 @@ bn254-multiplier-constants = { path = "skyscraper/bn254-multiplier-constants" }
 fp-rounding = { path = "skyscraper/fp-rounding" }
 hla = { path = "skyscraper/hla" }
 skyscraper = { path = "skyscraper/core" }
-ntt = { path = "ntt", default-features = false }
+reed-solomon = { path = "reed-solomon", default-features = false }
 poseidon2 = { path = "poseidon2" }
 
 # Workspace members - ProveKit
@@ -221,5 +221,5 @@ spongefish-pow = { package = "provekit-spongefish-pow", version = "=0.2.0" }
 whir = { git = "https://github.com/worldfnd/whir.git", rev = "d2b16529d0a4fad4f53d088281e9062898d35f5b", features = ["tracing", "rs_in_order"] }
 
 # keep whir for WHIR protocol
-# use provekit-whir only for goldilocks type
-provekit-whir = { git = "https://github.com/worldfnd/whir.git", rev = "1da0ffeef085d96c7169d03a55049191907b04ac", default-features = false }
+# use whir_goldilocks only for goldilocks type
+whir_goldilocks = { package = "provekit-whir", git = "https://github.com/worldfnd/whir.git", rev = "1da0ffeef085d96c7169d03a55049191907b04ac", default-features = false }

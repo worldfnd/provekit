@@ -1,9 +1,11 @@
-pub use provekit_common::ntt::interleaved_encode as interleaved_encode_fr;
+pub use crate::reed_solomon::interleaved_encode as interleaved_encode_fr;
 use {
+    crate::{
+        r29_interleaved::{ntt_nr_r29x4, to_r29x4},
+        reed_solomon::{evaluation_points, num_cosets, polynomial_row},
+    },
     ark_bn254::Fr,
     ark_ff::{FftField, Field},
-    ntt::r29_interleaved::{ntt_nr_r29x4, to_r29x4},
-    provekit_common::ntt::{evaluation_points, num_cosets, polynomial_row},
     std::array,
     tracing::instrument,
     whir::{
@@ -63,9 +65,9 @@ impl ReedSolomon<Fr> for RSFr {
         }
 
         #[cfg(target_arch = "aarch64")]
-        let ntt_nr = ntt::b64_interleaved::ntt_nr_b64;
+        let ntt_nr = crate::b64_interleaved::ntt_nr_b64;
         #[cfg(not(target_arch = "aarch64"))]
-        let ntt_nr = ntt::ark_interleaved::ntt_nr_ark;
+        let ntt_nr = crate::ark_interleaved::ntt_nr_ark;
         interleaved_encode_fr(polynomials, codeword_length, num_cosets, ntt_nr)
     }
 
@@ -128,8 +130,8 @@ pub fn interleaved_encode_r29(
 mod tests {
     use {
         super::*,
+        crate::{ark_interleaved::ntt_nr_ark, workload_size},
         ark_ff::{AdditiveGroup, BigInt, PrimeField},
-        ntt::{ark_interleaved::ntt_nr_ark, workload_size},
         proptest::{collection, prelude::*},
         whir::{
             algebra::ntt::{NttEngine, PolynomialSegment},
