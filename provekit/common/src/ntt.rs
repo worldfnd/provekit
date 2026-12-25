@@ -63,6 +63,8 @@ pub fn interleaved_encode<F: Copy + From<u64>>(
 /// [`interleaved_encode`]: position `i` holds the evaluation at `w^k`, with
 /// `k` the bit reversal of `i` and `w` of order `codeword_length`. `root(k)`
 /// is `w^k`.
+///
+/// Panics when index >= codeword_length
 pub fn evaluation_points<F>(
     codeword_length: usize,
     indices: &[usize],
@@ -73,11 +75,8 @@ pub fn evaluation_points<F>(
     indices
         .iter()
         .map(|i| {
-            let k = if bits == 0 {
-                *i
-            } else {
-                i.reverse_bits() >> (usize::BITS - bits)
-            };
+            assert!(*i < codeword_length);
+            let k = i.reverse_bits().wrapping_shr(usize::BITS - bits);
             root(k)
         })
         .collect()
