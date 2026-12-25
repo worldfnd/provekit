@@ -4,7 +4,6 @@
 mod bytes;
 mod field;
 mod field_hash;
-mod ntt;
 mod transcript_sponge;
 
 pub use {
@@ -24,13 +23,13 @@ pub fn register() {
         // `Field64_3`. `Field64_2` is registered so that all three use the same
         // engine.
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64>> =
-            Arc::new(crate::ntt::RSGoldilocks);
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
         whir::algebra::ntt::NTT.insert(ntt);
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64_2>> =
-            Arc::new(crate::ntt::RSGoldilocks);
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
         whir::algebra::ntt::NTT.insert(ntt);
         let ntt: Arc<dyn whir::algebra::ntt::ReedSolomon<whir::algebra::fields::Field64_3>> =
-            Arc::new(crate::ntt::RSGoldilocks);
+            Arc::new(reed_solomon::goldilocks::reed_solomon::RSGoldilocks);
         whir::algebra::ntt::NTT.insert(ntt);
     });
 }

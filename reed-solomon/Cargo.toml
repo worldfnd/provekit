@@ -1,5 +1,5 @@
 [package]
-name = "ntt"
+name = "reed-solomon"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [features]
-# Both fields by default, so that `cargo test -p ntt` and the Miri job cover
+# Both fields by default, so that `cargo test -p reed-solomon` and the Miri job cover
 # every kernel. The workspace dependency turns the defaults off: each backend
 # enables only its own field.
 default = ["bn254", "goldilocks"]
@@ -18,8 +18,9 @@ bn254 = [
   "dep:ark-ff",
   "dep:bn254-multiplier",
   "dep:bn254-multiplier-constants",
+  "dep:tracing",
 ]
-goldilocks = ["dep:provekit-whir"]
+goldilocks = ["dep:whir_goldilocks"]
 
 [dependencies]
 ark-bn254 = { workspace = true, optional = true }
@@ -27,7 +28,9 @@ ark-ff = { workspace = true, optional = true }
 rayon.workspace = true
 bn254-multiplier = { workspace = true, optional = true }
 bn254-multiplier-constants = { workspace = true, optional = true }
-provekit-whir = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+whir.workspace = true
+whir_goldilocks = { workspace = true, optional = true }
 
 [dev-dependencies]
 divan.workspace = true
@@ -50,5 +53,10 @@ required-features = ["bn254"]
 
 [[bench]]
 name = "interleaved_ntt"
+harness = false
+required-features = ["bn254"]
+
+[[bench]]
+name = "rs_bench"
 harness = false
 required-features = ["bn254"]

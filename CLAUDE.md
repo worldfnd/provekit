@@ -37,7 +37,7 @@ Accept / Reject
 
 **Cryptographic primitives:**
 - `skyscraper/core` — Custom BN254 hash engine with SIMD-accelerated field arithmetic (aarch64). Registered globally at startup.
-- `ntt` — Number Theoretic Transform for polynomial evaluation/interpolation. Supports interleaved polynomials.
+- `reed-solomon` — Reed-Solomon encoding for WHIR and the NTTs behind it, for BN254 and Goldilocks. Supports interleaved polynomials.
 - `poseidon2` — Poseidon2 hash function (BN254-specific). Used in R1CS compilation for Poseidon2 black box calls.
 
 **Tooling:**
@@ -79,12 +79,6 @@ Witness builders execute in layers. All builders depending on a `Challenge` must
 - `prover_hint_ark`: NOT absorbed into transcript — prover sends it but it doesn't affect challenges. Use only for values independently verified by WHIR (e.g., committed polynomial evaluations).
 
 Misusing `prover_hint_ark` for a value that should be transcript-bound is a soundness vulnerability — a malicious prover can substitute arbitrary values without detection.
-
-### NTT/Hash Engine Registration
-```rust
-provekit_common::register_ntt();  // Must be called once at startup
-```
-Registers the WHIR ArkNtt and Skyscraper hash engine globally. Forgetting this causes runtime panics.
 
 ## Key Types
 

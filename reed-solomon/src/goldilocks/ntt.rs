@@ -1,4 +1,4 @@
-pub use whir::algebra::fields::Goldilocks;
+pub use whir_goldilocks::algebra::fields::Goldilocks;
 use {
     crate::{define_ntt, extend_roots_table, NTTEngine, Twiddle},
     std::sync::{LazyLock, RwLock},
