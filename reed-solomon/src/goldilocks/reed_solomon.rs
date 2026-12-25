@@ -80,10 +80,6 @@ impl<F: GoldilocksFamily> ReedSolomon<F> for RSGoldilocks {
                     assert!(size_of::<F>() == F::DEGREE * size_of::<Goldilocks<u64>>());
                     assert!(align_of::<F>() == align_of::<Goldilocks<u64>>());
                 }
-                // The limbs are in Montgomery form, `x 2^64`, and the twiddles
-                // are not. The NTT is linear, so its output is in Montgomery
-                // form again.
-                //
                 // SAFETY: `F` is `DEGREE` `Field64`s, and the const asserts
                 // leave no room in it for anything else, so `values` is a whole
                 // number of aligned `u64`s without padding. `Goldilocks<u64>`
