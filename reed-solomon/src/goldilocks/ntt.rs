@@ -49,9 +49,6 @@ impl Twiddle for Goldilocks<u64> {
     }
 }
 
-// Test interleaved_ntt_nr against
-// requires having twiddles
-
 #[cfg(test)]
 mod tests {
     use {

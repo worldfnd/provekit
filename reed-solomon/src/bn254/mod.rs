@@ -75,9 +75,8 @@ pub(crate) mod tests {
     /// `codeword_size` coefficients, interleaved, transformed in `num_groups`
     /// cosets.
     ///
-    /// Up to 2^16 values and 64 groups, so both outer loops of `define_ntt`
-    /// run: the second needs at least 32 groups of more than `workload_size`
-    /// values.
+    /// Up to 2^16 values and 64 groups, so the outer loop of `define_ntt` runs:
+    /// it needs groups of more than `workload_size` values.
     pub(crate) fn interleaved_ntt(
         interleave: impl Strategy<Value = usize>,
     ) -> impl Strategy<Value = (HiddenNTT<Fr>, usize, usize)> {
