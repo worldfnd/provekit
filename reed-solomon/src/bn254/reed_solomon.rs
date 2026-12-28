@@ -172,17 +172,16 @@ mod tests {
         }
     }
 
-    // The anchor of the kernel tests: the ark encode against WHIR's
-    // reference. Every other kernel is tested against ark, each on its own:
-    // in the `ntt` crate and in `r29_matches_ark` above.
+    // This test compares the ark encoder with WHIR's reference encoder.
+    // The b51, b64 and r29 tests compare their kernels with the ark kernel.
     proptest! {
         #[test]
         fn interleaved_encode_matches_whir_reference(
-            // Messages up to a quarter of a workload: with the mask a coset
-            // holds up to half a workload, so four interleaved messages make
-            // groups of two workloads and the NTT's outer loops run as well.
+            // Each masked message can fill half a workload after padding.
+            // Four interleaved messages can exceed `workload_size` and
+            // exercise the NTT's outer loop.
             log_msg in 0..=(workload_size::<Fr>() / 4).ilog2() as usize,
-            // Up to 32 cosets: the NTT's second outer loop starts at 32 groups.
+            // Vary the number of cosets from 1 to 32 in powers of two.
             log_extra in 0_usize..=5,
             num_messages in 1_usize..=4,
             log_mask in 0_usize..=3,
