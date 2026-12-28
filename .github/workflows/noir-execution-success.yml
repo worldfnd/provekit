@@ -28,7 +28,7 @@ jobs:
   noir-execution-success:
     # Block fork PRs from executing arbitrary build scripts on the self-hosted runner.
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
-    name: Noir execution_success suite (${{ env.NOIR_REF }})
+    name: Noir execution_success suite (${{ inputs.noir_ref || 'v1.0.0-beta.26' }})
     runs-on: ubuntu-24.04-arm
 
     steps:

@@ -120,10 +120,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: machete
-        uses: bnjbvr/cargo-machete@main
-        with:
-          args: --with-metadata
+      - name: Install cargo-machete
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          cargo +1.98.1 install cargo-machete --version 0.10.1 --locked
+      - name: Check for unused dependencies
+        run: cargo machete --with-metadata
 
   typos:
     name: Spell check
