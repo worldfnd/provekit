@@ -19,7 +19,7 @@ pub struct RSFr;
 
 impl ReedSolomon<Fr> for RSFr {
     fn next_order(&self, size: usize) -> Option<usize> {
-        let order = size.next_power_of_two();
+        let order = size.checked_next_power_of_two()?;
         if order <= 1 << 28 {
             Some(order)
         } else {

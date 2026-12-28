@@ -36,7 +36,7 @@ pub struct RSGoldilocks;
 
 impl<F: GoldilocksFamily> ReedSolomon<F> for RSGoldilocks {
     fn next_order(&self, size: usize) -> Option<usize> {
-        let order = size.next_power_of_two();
+        let order = size.checked_next_power_of_two()?;
         // The field has roots of unity up to order 2^32.
         if order.ilog2() <= 32 {
             Some(order)
