@@ -100,6 +100,7 @@ mod compress_many {
             });
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[divan::bench]
     fn block3(bencher: Bencher) {
         bencher
@@ -117,6 +118,7 @@ mod compress_many {
             });
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[divan::bench]
     fn block4(bencher: Bencher) {
         bencher
