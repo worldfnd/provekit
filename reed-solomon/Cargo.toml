@@ -9,9 +9,9 @@ homepage.workspace = true
 repository.workspace = true
 
 [features]
-# Both fields by default, so that `cargo test -p reed-solomon` and the Miri job cover
-# every kernel. The workspace dependency turns the defaults off: each backend
-# enables only its own field.
+# Enable both fields for `cargo test -p reed-solomon`. CI runs only tests
+# that match `::miri::` under Miri. The workspace dependency disables the
+# defaults so each backend can enable only its own field.
 default = ["bn254", "goldilocks"]
 bn254 = [
   "dep:ark-bn254",
