@@ -117,7 +117,7 @@ provekit-verifier-server = { path = "tooling/verifier-server" }
 provekit-wasm = { path = "tooling/provekit-wasm" }
 
 # 3rd party
-anyhow = "1.0.93"
+anyhow = "1.0.103"
 argh = "0.1.12"
 axum = "0.8.4"
 base64 = "0.22.1"
@@ -160,7 +160,7 @@ tempfile = "3"
 test-case = "3.3.1"
 tikv-jemallocator = "0.6"
 toml = "0.8.8"
-tokio = { version = "1.47.1", features = ["full"] }
+tokio = { version = "1.53.3", features = ["full"] }
 tokio-util = "0.7.13"
 tower = "0.5.2"
 tower-http = { version = "0.6.6", features = ["cors", "timeout", "trace"] }
