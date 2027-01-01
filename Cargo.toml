@@ -117,7 +117,7 @@ provekit-verifier-server = { path = "tooling/verifier-server" }
 provekit-wasm = { path = "tooling/provekit-wasm" }
 
 # 3rd party
-anyhow = "1.0.93"
+anyhow = "1.0.103"
 argh = "0.1.12"
 axum = "0.8.4"
 base64 = "0.22.1"
@@ -150,7 +150,7 @@ seq-macro = "0.3.6"
 serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip`: zook configs carry f64s; the default fast parser is off
 # by one ULP on read-back, breaking scheme JSON roundtrips.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # Pinned: blake3 1.8.4+ depends on digest 0.11, but the `whir` crate's
 # blake3 engine is built against digest 0.10. Bumping breaks compilation.
 blake3 = "=1.8.3"
@@ -160,7 +160,7 @@ tempfile = "3"
 test-case = "3.3.1"
 tikv-jemallocator = "0.6"
 toml = "0.8.8"
-tokio = { version = "1.47.1", features = ["full"] }
+tokio = { version = "1.53.3", features = ["full"] }
 tokio-util = "0.7.13"
 tower = "0.5.2"
 tower-http = { version = "0.6.6", features = ["cors", "timeout", "trace"] }
@@ -181,7 +181,7 @@ zstd = "0.14.3"
 # WASM-specific dependencies
 js-sys = "0.3"
 lzma-rs = "0.3"
-ruzstd = "0.8"
+ruzstd = "0.9.1"
 wasm-bindgen-rayon = "1.2"
 wasm-bindgen = "0.2"
 serde-wasm-bindgen = "0.6"
